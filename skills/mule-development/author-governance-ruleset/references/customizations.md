@@ -1,10 +1,10 @@
 # Ruleset Customizations
 
-There are two intentionally different JSON formats.
+Use the same JSON wrapper for authoring validation and runtime API validation. Overrides are keyed by rule and parameter, not by ruleset coordinates.
 
-## Authoring Validation Format
+## Shared Customization Format
 
-Use one wrapper object with `governance:ruleset:validate-authoring` to catch local mistakes before runtime:
+Save one wrapper object as `customization.json`:
 
 ```json
 {
@@ -25,29 +25,19 @@ anypoint-cli-v4 governance:ruleset:validate-authoring ruleset.yaml \
   --customization customization.json --json
 ```
 
-Values are strings. This validation is preventative: it can reject unknown rules or parameters locally, while runtime may ignore them. Do not describe a local error as a runtime contract.
+Values are strings, including numeric overrides. Authoring validation checks a single ruleset file and rejects unknown rules or parameters. This is a preventative check, not a runtime rejection guarantee.
 
-## Runtime Format
+## Runtime Scope
 
-Use an array of GAV-scoped entries with `governance:api:validate`:
+Pass the same file unchanged to `governance:api:validate`:
 
-```json
-[
-  {
-    "gav": ["group-id", "asset-id", "version"],
-    "customization": {
-      "rules": {
-        "operation-description": {
-          "parameters": {
-            "minimum_description_length": "20"
-          }
-        }
-      }
-    }
-  }
-]
+```bash
+anypoint-cli-v4 governance:api:validate <project> \
+  --rulesets ruleset.yaml --customization customization.json
 ```
 
-For local rulesets passed through `--rulesets`, use `local-dependency/ruleset<N>/1.0.0`, where `N` is the zero-based order in the command. For example, the second local ruleset is `local-dependency/ruleset1/1.0.0`.
+The same override applies to all effective selected rulesets with a matching rule and parameter: local files, explicitly selected remote rulesets, and rulesets already declared as validation dependencies in the project descriptor. This command does not automatically retrieve rulesets from governance profiles. Unknown rule or parameter entries are ignored with a nonfatal diagnostic; inspect those diagnostics rather than assuming the override took effect.
 
-An unmatched GAV has no effect. If multiple entries match a GAV, the last one wins and APB reports a diagnostic. Keep one entry per GAV unless the replacement behavior is deliberate and tested.
+Do not include public asset coordinates or synthetic local identifiers in the customization, and do not use a runtime array. Remote asset coordinates may still select a ruleset, but do not scope this override. If two selected rulesets declare the same rule and parameter, both receive the value. To change only one, use distinct names or validate separately; do not promise per-ruleset targeting.
+
+Test matching names across multiple selected rulesets, unknown-entry diagnostics, and a fresh default run without `--customization`. Do not assume overrides persist between CLI processes.

@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **`build-mule-integration`, `upgrade-mule-app`** — `validate_prerequisites.mjs` failed on Windows (and anywhere `JAVA_HOME` is unset) with macOS-only advice (`/usr/libexec/java_home`), which led the agent to invent a JDK path. It now falls back to the JDK bundled with Anypoint Code Builder (`~/AnypointCodeBuilder/java`), checks the version of the JDK it resolved rather than whichever `java` is on PATH, reports the resolved path as `java_home`, and prints platform-specific set-`JAVA_HOME` guidance (PowerShell `$env:JAVA_HOME`/`setx`, macOS, Linux). `describe_connector.mjs` gets the same bundled-JDK fallback for Java 17, no longer depends on `/bin/sh` (absent on Windows), and uses the shared hint. New `lib/jdk.mjs` + `lib/jdk.test.mjs`.
 - **`upgrade-mule-app`** — the JVM's `Picked up _JAVA_OPTIONS: ...` banner no longer breaks `describe_connector.mjs`. The Java 17+ gate now finds the `version "..."` line anywhere in `java -version` output, so a valid JDK 17 is no longer rejected as "Java ? detected" when `_JAVA_OPTIONS` or `JAVA_TOOL_OPTIONS` is set. The banner is stripped from the reported describe error, which it previously replaced; when nothing else is left, the script says `no error text` and prints a checklist. SKILL.md's silent-failure debugging advice is updated to match.
 
 ## [1.9.9]

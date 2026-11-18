@@ -37,6 +37,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { mkdirp } from '../lib/fsx.mjs';
 import { parseJavaVersion } from '../lib/platform.mjs';
+import { findBundledJdk, javaHomeFixHint } from '../lib/jdk.mjs';
 import { checkReleasesRepo, RELEASES_REPO_URL } from '../lib/releases-repo.mjs';
 import { anypointEnv, checkDxPluginVersion, DX_PLUGIN_MIN_LABEL, DX_PLUGIN_UPGRADE_CMD, hasNoCliErrorText, stripJvmOptionsBanners } from '../lib/anypoint.mjs';
 import { recordDescribe } from '../lib/step-timing.mjs';
@@ -64,34 +65,48 @@ function dxPluginVersionHint() {
 // mvn's XSD validator fails at process-classes.
 // Override for legacy-JDK repro: ALLOW_LEGACY_JAVA_FOR_DESCRIBE=1.
 if (!env.ALLOW_LEGACY_JAVA_FOR_DESCRIBE) {
-  let javaBin = '';
+  const javaExe = process.platform === 'win32' ? 'java.exe' : 'java';
+  // Parse the whole output, not line 1: _JAVA_OPTIONS / JAVA_TOOL_OPTIONS make the JVM print a `Picked up ...` banner first.
+  const probeJava = (bin) => {
+    const probe = spawnSync(bin, ['-version'], { encoding: 'utf8' });
+    const out = (probe.stderr || probe.stdout || '').trim();
+    const parsed = parseJavaVersion(out);
+    const versionLine = out.split(/\r?\n/).find((l) => /\bversion "/.test(l)) ?? parsed.raw;
+    return { major: parsed.major, out, versionLine, error: probe.error };
+  };
+  // JAVA_HOME's java if present, else `java` on PATH (spawnSync resolves PATH on every OS).
+  let javaBin = 'java';
   if (env.JAVA_HOME) {
-    const candidate = path.join(env.JAVA_HOME, 'bin', 'java');
+    const candidate = path.join(env.JAVA_HOME, 'bin', javaExe);
     if (existsSync(candidate)) javaBin = candidate;
   }
-  if (!javaBin) {
-    const which = spawnSync('/bin/sh', ['-c', 'command -v java'], { encoding: 'utf8' });
-    if (which.status === 0) javaBin = which.stdout.trim();
+  let java = probeJava(javaBin);
+  if (java.major === null || java.major < 17) {
+    // Fall back to the JDK bundled with Anypoint Code Builder and point the CLI at it.
+    const bundled = findBundledJdk(17);
+    if (bundled) {
+      process.env.JAVA_HOME = bundled.javaHome;
+      process.env.PATH = `${path.join(bundled.javaHome, 'bin')}${path.delimiter}${process.env.PATH || ''}`;
+      stderr.write(`ℹ️  describe_connector.mjs: using bundled Java ${bundled.major} at ${bundled.javaHome}\n`);
+      java = { ...java, major: bundled.major };
+    }
   }
-  if (!javaBin) {
-    stderr.write('❌ describe_connector.mjs: no `java` on PATH and JAVA_HOME is unset — Java 17+ is required\n');
-    exit(1);
-  }
-  const probe = spawnSync(javaBin, ['-version'], { encoding: 'utf8' });
-  // Parse the whole output, not line 1: _JAVA_OPTIONS / JAVA_TOOL_OPTIONS make the JVM print a `Picked up ...` banner first.
-  const probeOut = (probe.stderr || probe.stdout || '').trim();
-  const parsed = parseJavaVersion(probeOut);
-  if (parsed.major === null) {
-    stderr.write(`❌ describe_connector.mjs: could not read a Java version from \`${javaBin} -version\`; Java 17+ is required\n`);
-    stderr.write(`   output:\n${(probeOut || probe.error?.message || '(empty)').replace(/^/gm, '     ')}\n`);
+  if (java.major === null) {
+    if (java.error?.code === 'ENOENT') {
+      stderr.write('❌ describe_connector.mjs: no Java found (JAVA_HOME unset/invalid, none on PATH, no bundled JDK) — Java 17+ is required\n');
+    } else {
+      stderr.write(`❌ describe_connector.mjs: could not read a Java version from \`${javaBin} -version\`; Java 17+ is required\n`);
+      stderr.write(`   output:\n${(java.out || java.error?.message || '(empty)').replace(/^/gm, '     ')}\n`);
+    }
+    stderr.write(`   Fix: ${javaHomeFixHint(17)} (or point at a Java 17+ install) and re-run.\n`);
     stderr.write('   Override: set ALLOW_LEGACY_JAVA_FOR_DESCRIBE=1 only if you truly need a legacy-JDK describe.\n');
     exit(1);
   }
-  if (parsed.major < 17) {
-    const versionLine = probeOut.split(/\r?\n/).find((l) => /\bversion "/.test(l)) ?? parsed.raw;
-    stderr.write(`❌ describe_connector.mjs: Java ${parsed.major} detected (${versionLine}); Java 17+ is required\n`);
+  if (java.major < 17) {
+    stderr.write(`❌ describe_connector.mjs: Java ${java.major} detected (${java.versionLine}); Java 17+ is required\n`);
     stderr.write('   Under Java 8/11 the describe returns a degraded schema (empty configs[].parameters) that hides required-attribute changes.\n');
-    stderr.write('   Fix: export JAVA_HOME="$(/usr/libexec/java_home -v 17)" (or point at a Java 17+ install) and re-run.\n');
+    stderr.write(`   Fix: ${javaHomeFixHint(17)} (or point at a Java 17+ install) and re-run.\n`);
+    stderr.write('   Or run scripts/resolve_jdk.mjs 17 to find/download a JDK and use its javaHome.\n');
     stderr.write('   Override: set ALLOW_LEGACY_JAVA_FOR_DESCRIBE=1 only if you truly need a legacy-JDK describe.\n');
     exit(1);
   }

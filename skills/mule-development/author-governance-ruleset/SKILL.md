@@ -5,7 +5,9 @@ description: >
   Validation Profile rulesets, including configurable parameters and ruleset
   customizations. Use when the user asks to create a governance ruleset,
   validation profile, governance rule, API conformance rule, configurable API
-  standards, or ruleset customization. Do NOT use when the user only wants to
+  standards, or ruleset customization, or to simplify, flatten, clean up, or
+  refactor an existing ruleset YAML file (always via governance:ruleset:simplify).
+  Do NOT use when the user only wants to
   validate an API with an existing ruleset, apply an API policy, or configure
   API instance policies.
 license: Apache-2.0

@@ -4,7 +4,7 @@ All notable changes to `@salesforce/mulesoft-vibes-skills` are documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.9.8] - Unreleased
+## [1.9.10] - Unreleased
 
 ### Added
 
@@ -37,10 +37,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   
   `execute-mule-run-config` and `update-mule-run-config` use the same check, and `execute-mule-run-config` explains how to recover from the runtime's missing-domain error.
 - **`build-mule-integration`**: update mode no longer generates flows in a domain project. In an app linked to a domain, it reuses the domain's shared configs.
+- **`upgrade-mule-app`** — repeat guard for the Step 16 build loop and the Step 17 MUnit loop (W-24731671). New `scripts/fingerprint_mvn_failure.mjs` compares a failed `mvn` log with the previous attempt's and reports `new`, `repeat` or `halt`. On a repeat the skill makes a different edit instead of rebuilding the same failure; the third identical XSD parse failure halts with `AskUserQuestion`. Other failures and Step 17 can repeat but never halt. In Step 16 a repeat with no supported different edit stops early; in Step 17 only the 6-attempt cap ends the loop. The retry caps (5 and 6) are unchanged.
+
+### Fixed
+
+- **`upgrade-mule-app`** — the JVM's `Picked up _JAVA_OPTIONS: ...` banner no longer breaks `describe_connector.mjs`. The Java 17+ gate now finds the `version "..."` line anywhere in `java -version` output, so a valid JDK 17 is no longer rejected as "Java ? detected" when `_JAVA_OPTIONS` or `JAVA_TOOL_OPTIONS` is set. The banner is stripped from the reported describe error, which it previously replaced; when nothing else is left, the script says `no error text` and prints a checklist. SKILL.md's silent-failure debugging advice is updated to match.
+
+## [1.9.9]
+
+### Fixed
+
+- **`upgrade-mule-app`** — `mvn ${MVN_SETTINGS:+-s "$MVN_SETTINGS"}` failed under zsh (the macOS default shell) with "The specified user settings file does not exist" because zsh does not word-split the text inside that expansion, so Maven received one argument `-s /path`. SKILL.md and the comments in `write_maven_settings.mjs` and `lib/maven-settings.mjs` now use `${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"}`, which gives the same arguments in zsh and bash. New `scripts/skill_mvn_settings_idiom.test.mjs` fails if the old form comes back when run (`node --test`); it is not part of CI or the git hooks.
+- **`upgrade-mule-app`** — `describe-connector` (Step 7) failed with no output on newer Mule runtimes because plugins below 1.3.2 bundle an outdated Flow Design Service. Step 1 now requires DX Mule plugin 1.3.2 or later and also reads `anypoint-cli-v4 plugins --core`, so a plugin bundled with a fresh CLI install is checked too. The printed upgrade command is now `anypoint-cli-v4 plugins:install @salesforce/anypoint-cli-dx-mule-plugin`; a global `npm install -g` of the plugin does not change the version the CLI loads.
+
+## [1.9.8]
 
 ### Fixed
 
 - **`upgrade-mule-app`** — faster connector metadata step (W-24731666). The first pass of Step 7 failed the coverage gate because SKILL.md described Mode C as used-only while the gate requires it for every Mode-A config × provider pair, and the describe calls ran one at a time. New `scripts/describe_missing.mjs` runs the missing describe calls, up to `min(4, cores/2)` at a time, using the same expected-file list as `verify_metadata_coverage.mjs`; Step 7 and the Step 11.5 remedy now use it. The enumerators also mishandled hyphenated Mode-A names (sources, configs, providers), so those sources and operations got no Mode-B file; they are now matched ignoring kebab/camel spelling. Steps 7a and 7b took 42s–71s instead of 2m 10s–3m 54s on three sample apps.
+
+### Changed
+
+- **`upgrade-mule-app`** — less redundant work per run (W-24731669). Step 5b caches each Exchange describe (`lib/exchange-describe.mjs`) and Step 6 reuses it instead of calling the CLI again. Step 8 starts with `scripts/java_boundary.mjs`, so a Java-unchanged upgrade (e.g. 17 → 17) skips it. Step 11 starts with `scripts/detect_munit.mjs` and skips the MUnit lookups for apps without MUnit. Step 7 describes Mode-C only for the connection providers the app uses (a producer-only Kafka app needs 1 file, not 14), falling back to every provider when a provider rename is possible, a config has no connection child, or the usage can't be mapped. Step 7a now always re-describes Mode-A and clears that connector's Mode-B/C files, so a leftover `tmp/` can't feed stale metadata downstream.
 
 ## [1.9.7]
 

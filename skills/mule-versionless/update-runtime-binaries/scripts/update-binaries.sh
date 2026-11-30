@@ -22,10 +22,27 @@
 #     (same ref as mule-server so the extension ABI matches; installed under
 #      bin/<os>-<arch>/connectors/, where the runtime dlopens them at deploy time.)
 #
-# Usage:
-#   update-binaries.sh --mule-repo <path> --skill <path> [options]
+# Two source modes for the binaries:
+#   (default) BUILD   — compile from a local mule-versionless checkout (needs cargo).
+#   --from-nexus      — download a published versionless-runtime-tools ZIP for this
+#                       host's classifier from the internal Nexus and install from it
+#                       (needs network + credentials, no cargo). The ZIP is produced by
+#                       mule-versionless CI; see resolve-runtime-tools.sh. On macOS the
+#                       published classifier is a cross build that carries only the two
+#                       build-time tools (mule-ast, descriptor-gen) — mule-server and the
+#                       connector libraries ship only in the linux-amd64 host ZIP, so on a
+#                       non-linux-amd64 host this mode refreshes just the build tools and
+#                       leaves any existing mule-server/connectors in place.
+# Both modes share the same backup → install → provenance → verify → rollback tail.
 #
-#   --mule-repo <path>      Path to a mule-versionless git checkout (required).
+# Usage:
+#   update-binaries.sh --mule-repo <path> --skill <path> [options]       # build mode
+#   update-binaries.sh --from-nexus <ver> --skill <path> [options]       # nexus mode
+#
+#   --mule-repo <path>      Path to a mule-versionless git checkout (required in build
+#                           mode; ignored in --from-nexus mode).
+#   --from-nexus <version>  Fetch the published versionless-runtime-tools ZIP at this GAV
+#                           version (e.g. 0.0.6-<branch-slug>-SNAPSHOT) instead of building.
 #   --skill <path>          Path to the build-run-versionless-app skill inside the
 #                           SOURCE skills repo checkout — the version-controlled copy
 #                           whose bin/ is committed (required, no default). This is
@@ -35,8 +52,8 @@
 #   --allow-installed-skill Permit --skill to point at an installed ~/.claude copy
 #                           (escape hatch; normally you want the source repo).
 #   --with-descriptor-gen   Rebuild descriptor-gen too (default: reuse the bundled
-#                           one unless it is absent for this platform).
-#   --no-fetch              Skip `git fetch origin` before building.
+#                           one unless it is absent for this platform). Build mode only.
+#   --no-fetch              Skip `git fetch origin` before building. Build mode only.
 #   --no-verify             Skip the end-to-end verification run.
 #   -h, --help              Show this help.
 set -euo pipefail
@@ -51,6 +68,7 @@ WITH_DG=0
 DO_FETCH=1
 DO_VERIFY=1
 ALLOW_INSTALLED=0
+NEXUS_VERSION=""   # non-empty selects --from-nexus mode
 
 # No auto-default for --skill: the target is the build-run-versionless-app copy in the
 # SOURCE skills repo (its committed bin/), which the caller must name explicitly.
@@ -58,9 +76,16 @@ ALLOW_INSTALLED=0
 
 usage() {
   cat >&2 <<'EOF'
-Usage: update-binaries.sh --mule-repo <path> --skill <path> [options]
+Usage: update-binaries.sh --mule-repo <path> --skill <path> [options]   # build mode
+       update-binaries.sh --from-nexus <ver> --skill <path> [options]   # nexus mode
 
-  --mule-repo <path>      Path to a mule-versionless git checkout (required).
+  --mule-repo <path>      Path to a mule-versionless git checkout (required in build
+                          mode; ignored with --from-nexus).
+  --from-nexus <version>  Install from the published versionless-runtime-tools ZIP at
+                          this GAV version instead of building (e.g.
+                          0.0.6-<branch-slug>-SNAPSHOT). Needs network + NEXUS_USERNAME
+                          / NEXUS_PASSWORD (or ~/.netrc), no cargo. On a non-linux-amd64
+                          host the published ZIP carries only mule-ast + descriptor-gen.
   --skill <path>          build-run-versionless-app in the SOURCE skills repo checkout
                           — the version-controlled copy whose bin/ is committed
                           (required, no default). NOT the installed ~/.claude/skills
@@ -68,8 +93,8 @@ Usage: update-binaries.sh --mule-repo <path> --skill <path> [options]
                           --allow-installed-skill is given.
   --allow-installed-skill Permit --skill to point at an installed ~/.claude copy.
   --with-descriptor-gen   Rebuild descriptor-gen too (default: reuse the bundled one
-                          unless it is missing for this platform).
-  --no-fetch              Skip `git fetch origin` before building.
+                          unless it is missing for this platform). Build mode only.
+  --no-fetch              Skip `git fetch origin` before building. Build mode only.
   --no-verify             Skip the end-to-end verification run.
   -h, --help              Show this help.
 EOF
@@ -80,6 +105,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --mule-repo)          MULE_REPO="${2:?--mule-repo needs a path}"; shift 2 ;;
+    --from-nexus)         NEXUS_VERSION="${2:?--from-nexus needs a version}"; shift 2 ;;
     --skill)              SKILL_DIR="${2:?--skill needs a path}"; shift 2 ;;
     --allow-installed-skill) ALLOW_INSTALLED=1; shift ;;
     --with-descriptor-gen) WITH_DG=1; shift ;;
@@ -90,16 +116,26 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+FROM_NEXUS=0
+[ -n "${NEXUS_VERSION}" ] && FROM_NEXUS=1
+
 # ---------------------------------------------------------------------------
 # Validate inputs
 # ---------------------------------------------------------------------------
-command -v cargo >/dev/null 2>&1 || die "cargo not found on PATH — install the Rust toolchain."
-command -v git   >/dev/null 2>&1 || die "git not found on PATH."
+if [ "${FROM_NEXUS}" = 1 ]; then
+  # Nexus mode: no cargo/mule-repo; the resolver (curl + unzip + python3) does the fetch.
+  [ -z "${MULE_REPO}" ] || echo "==> NOTE: --mule-repo is ignored with --from-nexus." >&2
+  RESOLVER="${SELF_DIR}/resolve-runtime-tools.sh"
+  [ -x "${RESOLVER}" ] || die "resolver not found or not executable: ${RESOLVER}"
+else
+  command -v cargo >/dev/null 2>&1 || die "cargo not found on PATH — install the Rust toolchain (or use --from-nexus)."
+  command -v git   >/dev/null 2>&1 || die "git not found on PATH."
 
-[ -n "${MULE_REPO}" ] || die "missing --mule-repo <path to a mule-versionless checkout>."
-[ -d "${MULE_REPO}" ] || die "--mule-repo path does not exist: ${MULE_REPO}"
-MULE_REPO="$(cd "${MULE_REPO}" && pwd)"
-git -C "${MULE_REPO}" rev-parse --git-dir >/dev/null 2>&1 || die "--mule-repo is not a git repository: ${MULE_REPO}"
+  [ -n "${MULE_REPO}" ] || die "missing --mule-repo <path to a mule-versionless checkout> (or use --from-nexus <version>)."
+  [ -d "${MULE_REPO}" ] || die "--mule-repo path does not exist: ${MULE_REPO}"
+  MULE_REPO="$(cd "${MULE_REPO}" && pwd)"
+  git -C "${MULE_REPO}" rev-parse --git-dir >/dev/null 2>&1 || die "--mule-repo is not a git repository: ${MULE_REPO}"
+fi
 
 [ -n "${SKILL_DIR}" ] || die "missing --skill <path to build-run-versionless-app in the SOURCE skills repo> (there is no default; do not point at the installed ~/.claude/skills copy)."
 [ -d "${SKILL_DIR}" ] || die "--skill path does not exist: ${SKILL_DIR}"
@@ -130,7 +166,11 @@ mkdir -p "${BIN}" "${CONN_BIN}"
 CONNECTOR_CRATES=(mule_connector_http)
 case "${OS}" in darwin) LIB_EXT="dylib";; *) LIB_EXT="so";; esac
 
-echo "==> mule-versionless : ${MULE_REPO}"
+if [ "${FROM_NEXUS}" = 1 ]; then
+  echo "==> source           : Nexus (versionless-runtime-tools ${NEXUS_VERSION})"
+else
+  echo "==> mule-versionless : ${MULE_REPO}"
+fi
 echo "==> target skill bin : ${BIN}"
 
 # ---------------------------------------------------------------------------
@@ -149,16 +189,55 @@ cleanup() {
     MULE_CONTROL_PORT="${VERIFY_CTRL_PORT}" MULE_APP_PORT="${VERIFY_APP_PORT_}" \
       "${SKILL_DIR}/scripts/deploy-run.sh" stop >/dev/null 2>&1 || true
   fi
-  # Detach any worktrees we created, then prune the registry.
-  local wt
-  for wt in "${WORKTREES[@]:-}"; do
-    [ -n "${wt}" ] && git -C "${MULE_REPO}" worktree remove "${wt}" --force >/dev/null 2>&1 || true
-  done
-  git -C "${MULE_REPO}" worktree prune >/dev/null 2>&1 || true
+  # Detach any worktrees we created, then prune the registry. Build mode only — nexus
+  # mode has no MULE_REPO and creates no worktrees, so there is nothing to tear down.
+  if [ "${FROM_NEXUS}" != 1 ] && [ -n "${MULE_REPO}" ]; then
+    local wt
+    for wt in "${WORKTREES[@]:-}"; do
+      [ -n "${wt}" ] && git -C "${MULE_REPO}" worktree remove "${wt}" --force >/dev/null 2>&1 || true
+    done
+    git -C "${MULE_REPO}" worktree prune >/dev/null 2>&1 || true
+  fi
   rm -rf "${TMP_ROOT}" 2>/dev/null || true
   exit "${rc}"
 }
 trap cleanup EXIT
+
+# ---------------------------------------------------------------------------
+# Resolve source binaries. Two modes converge on the same variables the install
+# section reads: SRC_DIR (holds mule-ast/mule-server), SRC_CONN_DIR (holds the
+# connector libs), and DG_SRC (descriptor-gen, or "" to leave it untouched).
+# ---------------------------------------------------------------------------
+if [ "${FROM_NEXUS}" = 1 ]; then
+  # Nexus mode: download + unpack this host's classifier ZIP; install whatever it holds.
+  UNPACK="${TMP_ROOT}/nexus"
+  echo "==> resolving versionless-runtime-tools ${NEXUS_VERSION} from Nexus"
+  # The resolver picks this host's classifier and verifies the ZIP against its .sha256.
+  # Its one stdout line is "<classifier> <resolved-value> <zip-sha256>".
+  PROV_LINE="$("${RESOLVER}" --version "${NEXUS_VERSION}" --out-dir "${UNPACK}")" \
+    || die "could not resolve runtime-tools from Nexus (see errors above)."
+  NEXUS_CLASSIFIER="${PROV_LINE%% *}"
+  NEXUS_RESOLVED="$(printf '%s' "${PROV_LINE}" | awk '{print $2}')"
+  NEXUS_ZIP_SHA="$(printf '%s' "${PROV_LINE}" | awk '{print $3}')"
+  echo "==> unpacked ${NEXUS_CLASSIFIER} (${NEXUS_RESOLVED})"
+
+  SRC_DIR="${UNPACK}/bin"
+  SRC_CONN_DIR="${UNPACK}/connectors"
+  # Presence (-f), not executability: install_bin re-applies chmod +x, so a ZIP that
+  # dropped the exec bit still installs correctly. -x here would be a false negative.
+  [ -f "${SRC_DIR}/mule-ast" ] || die "ZIP for ${NEXUS_CLASSIFIER} has no bin/mule-ast — wrong classifier published?"
+
+  # The cross classifiers (everything but linux-amd64) bundle only the two build-time
+  # tools; mule-server + connectors ship solely in the linux-amd64 host ZIP. On such a
+  # host, install what is present and keep any existing mule-server/connectors in place.
+  DG_SRC=""
+  [ -f "${SRC_DIR}/descriptor-gen" ] && DG_SRC="${SRC_DIR}/descriptor-gen"
+  if [ ! -f "${SRC_DIR}/mule-server" ]; then
+    echo "==> NOTE: this classifier (${NEXUS_CLASSIFIER}) ships no mule-server/connectors;" >&2
+    echo "         refreshing mule-ast${DG_SRC:+ + descriptor-gen} only. mule-server and" >&2
+    echo "         connectors come solely from the linux-amd64 host ZIP." >&2
+  fi
+else
 
 # ---------------------------------------------------------------------------
 # Decide what to build from where
@@ -230,6 +309,12 @@ elif [ "${NEED_DG}" = 1 ] && [ "${SPLIT_GONE}" = 1 ]; then
   DG_SRC="${WT_MASTER}/target/release/descriptor-gen"
 fi
 
+# Build mode's freshly compiled binaries live under the master worktree's release dir;
+# point the shared install variables there so the install section is mode-agnostic.
+SRC_DIR="${WT_MASTER}/target/release"
+SRC_CONN_DIR="${WT_MASTER}/target/release"
+fi  # end source-resolution (build vs --from-nexus)
+
 # ---------------------------------------------------------------------------
 # Back up current binaries, then swap in the freshly built ones
 # ---------------------------------------------------------------------------
@@ -246,22 +331,34 @@ install_bin() {   # install_bin <name> <src>
   UPDATED+=("${name}")
 }
 
-install_bin mule-ast    "${WT_MASTER}/target/release/mule-ast"
-install_bin mule-server "${WT_MASTER}/target/release/mule-server"
+install_bin mule-ast    "${SRC_DIR}/mule-ast"
+# mule-server ships in build mode and in the linux-amd64 host ZIP, but NOT in the cross
+# classifier ZIPs. Install it when present; otherwise leave the existing one untouched.
+if [ -f "${SRC_DIR}/mule-server" ]; then
+  install_bin mule-server "${SRC_DIR}/mule-server"
+fi
 if [ -n "${DG_SRC}" ]; then install_bin descriptor-gen "${DG_SRC}"; fi
 
 # Connector libraries: install into bin/<os>-<arch>/connectors/. Backed up under the
 # same timestamped dir (namespaced so a connector never collides with a top-level binary).
+# Like mule-server, they are absent from the cross ZIPs — install only what is present.
 install_connector() {   # install_connector <lib-filename> <src>
   local lib="$1" src="$2"
-  [ -f "${src}" ] || die "expected connector library missing: ${src}"
+  [ -f "${src}" ] || return 1
   if [ -f "${CONN_BIN}/${lib}" ]; then mkdir -p "${BACKUP}/connectors"; cp -p "${CONN_BIN}/${lib}" "${BACKUP}/connectors/"; fi
   cp -p "${src}" "${CONN_BIN}/${lib}"
   chmod +x "${CONN_BIN}/${lib}"
   UPDATED+=("connectors/${lib}")
 }
 for crate in "${CONNECTOR_CRATES[@]}"; do
-  install_connector "lib${crate}.${LIB_EXT}" "${WT_MASTER}/target/release/lib${crate}.${LIB_EXT}"
+  lib="lib${crate}.${LIB_EXT}"
+  if ! install_connector "${lib}" "${SRC_CONN_DIR}/${lib}"; then
+    # In build mode the library must exist (it was just compiled); a miss is a real error.
+    # In nexus mode on a cross classifier it is expected — the host ZIP owns connectors.
+    if [ "${FROM_NEXUS}" != 1 ]; then
+      die "expected connector library missing: ${SRC_CONN_DIR}/${lib}"
+    fi
+  fi
 done
 
 echo "==> updated: ${UPDATED[*]}   (backup: ${BACKUP})"
@@ -269,59 +366,93 @@ echo "==> updated: ${UPDATED[*]}   (backup: ${BACKUP})"
 # ---------------------------------------------------------------------------
 # Provenance — the binaries carry no version string, so record the source
 # ---------------------------------------------------------------------------
-git_line() { # git_line <ref>  ->  "<short>  (<subject>)"
-  local ref="$1"
-  printf '%s  (%s)' \
-    "$(git -C "${MULE_REPO}" rev-parse --short "${ref}")" \
-    "$(git -C "${MULE_REPO}" log -1 --format='%s' "${ref}")"
-}
-MASTER_LINE="$(git_line origin/master)"
 NOW="$(date +%Y-%m-%d)"
 
-{
-  echo "Bundled native binaries — ${OS}-${ARCH}"
-  echo "(binaries carry no version string; this file records their source)"
-  echo
-  echo "mule-ast"
-  echo "  repo:    mule-versionless"
-  echo "  branch:  master"
-  echo "  commit:  ${MASTER_LINE}"
-  echo "  crate:   cli  --bin mule-ast"
-  echo "  built:   ${NOW} (cargo build --offline --release)"
-  echo
-  echo "mule-server"
-  echo "  repo:    mule-versionless"
-  echo "  branch:  master"
-  echo "  commit:  ${MASTER_LINE}"
-  echo "  crate:   mule_server  --bin mule-server"
-  echo "  built:   ${NOW} (cargo build --offline --release)"
-  echo
-  echo "descriptor-gen"
-  echo "  repo:    mule-versionless"
-  if [ -n "${DG_SRC}" ]; then
-    echo "  branch:  ${DG_REF#origin/}"
-    echo "  commit:  $(git_line "${DG_REF}")"
-    echo "  crate:   mule_descriptor_gen  --bin descriptor-gen"
+if [ "${FROM_NEXUS}" = 1 ]; then
+  # Nexus mode: the binaries came from a published ZIP, not a local build. Record
+  # the GAV coordinates that pin them (version + classifier + resolved snapshot value
+  # + the ZIP sha256) so the exact artifact can be re-fetched or audited later.
+  {
+    echo "Bundled native binaries — ${OS}-${ARCH}"
+    echo "(binaries carry no version string; this file records their source)"
+    echo
+    echo "source:  Nexus (published by mule-versionless CI), not a local build"
+    echo "  artifact:    org.mule.tools.versionless:versionless-runtime-tools"
+    echo "  version:     ${NEXUS_VERSION}"
+    echo "  classifier:  ${NEXUS_CLASSIFIER}"
+    echo "  snapshot:    ${NEXUS_RESOLVED}"
+    echo "  zip sha256:  ${NEXUS_ZIP_SHA}"
+    echo "  fetched:     ${NOW}"
+    echo
+    echo "Installed from this ZIP:"
+    for item in "${UPDATED[@]}"; do
+      echo "  - ${item}"
+    done
+    if [ ! -f "${SRC_DIR}/mule-server" ]; then
+      echo
+      echo "NOTE: this classifier's ZIP carries only the build tools (mule-ast,"
+      echo "      descriptor-gen). mule-server and the connector libraries are"
+      echo "      published only in the linux-amd64 host ZIP; any copies already in"
+      echo "      bin/ were left untouched. Build them on this host to refresh them."
+    fi
+    echo
+    echo "Recorded by update-runtime-binaries on ${NOW}."
+  } > "${BIN}/PROVENANCE.txt"
+  echo "==> wrote ${BIN}/PROVENANCE.txt"
+else
+  git_line() { # git_line <ref>  ->  "<short>  (<subject>)"
+    local ref="$1"
+    printf '%s  (%s)' \
+      "$(git -C "${MULE_REPO}" rev-parse --short "${ref}")" \
+      "$(git -C "${MULE_REPO}" log -1 --format='%s' "${ref}")"
+  }
+  MASTER_LINE="$(git_line origin/master)"
+
+  {
+    echo "Bundled native binaries — ${OS}-${ARCH}"
+    echo "(binaries carry no version string; this file records their source)"
+    echo
+    echo "mule-ast"
+    echo "  repo:    mule-versionless"
+    echo "  branch:  master"
+    echo "  commit:  ${MASTER_LINE}"
+    echo "  crate:   cli  --bin mule-ast"
     echo "  built:   ${NOW} (cargo build --offline --release)"
-  else
-    echo "  branch:  ${DG_BRANCH}  (never merged to master)"
-    echo "  crate:   mule_descriptor_gen  --bin descriptor-gen"
-    echo "  built:   reused — NOT rebuilt this run (it changes rarely)."
-    echo "           origin/${DG_BRANCH} is currently $(git_line "origin/${DG_BRANCH}"),"
-    echo "           but the bundled artifact may predate that."
-  fi
-  echo
-  echo "connectors/  (runtime connector libraries, dlopened by mule-server)"
-  echo "  branch:  master  (built from the same ref as mule-server so the ABI matches)"
-  echo "  commit:  ${MASTER_LINE}"
-  echo "  built:   ${NOW} (cargo build --offline --release)"
-  for crate in "${CONNECTOR_CRATES[@]}"; do
-    echo "  - lib${crate}.${LIB_EXT}   (crate ${crate})"
-  done
-  echo
-  echo "Recorded by update-runtime-binaries on ${NOW}."
-} > "${BIN}/PROVENANCE.txt"
-echo "==> wrote ${BIN}/PROVENANCE.txt"
+    echo
+    echo "mule-server"
+    echo "  repo:    mule-versionless"
+    echo "  branch:  master"
+    echo "  commit:  ${MASTER_LINE}"
+    echo "  crate:   mule_server  --bin mule-server"
+    echo "  built:   ${NOW} (cargo build --offline --release)"
+    echo
+    echo "descriptor-gen"
+    echo "  repo:    mule-versionless"
+    if [ -n "${DG_SRC}" ]; then
+      echo "  branch:  ${DG_REF#origin/}"
+      echo "  commit:  $(git_line "${DG_REF}")"
+      echo "  crate:   mule_descriptor_gen  --bin descriptor-gen"
+      echo "  built:   ${NOW} (cargo build --offline --release)"
+    else
+      echo "  branch:  ${DG_BRANCH}  (never merged to master)"
+      echo "  crate:   mule_descriptor_gen  --bin descriptor-gen"
+      echo "  built:   reused — NOT rebuilt this run (it changes rarely)."
+      echo "           origin/${DG_BRANCH} is currently $(git_line "origin/${DG_BRANCH}"),"
+      echo "           but the bundled artifact may predate that."
+    fi
+    echo
+    echo "connectors/  (runtime connector libraries, dlopened by mule-server)"
+    echo "  branch:  master  (built from the same ref as mule-server so the ABI matches)"
+    echo "  commit:  ${MASTER_LINE}"
+    echo "  built:   ${NOW} (cargo build --offline --release)"
+    for crate in "${CONNECTOR_CRATES[@]}"; do
+      echo "  - lib${crate}.${LIB_EXT}   (crate ${crate})"
+    done
+    echo
+    echo "Recorded by update-runtime-binaries on ${NOW}."
+  } > "${BIN}/PROVENANCE.txt"
+  echo "==> wrote ${BIN}/PROVENANCE.txt"
+fi
 
 # ---------------------------------------------------------------------------
 # Verify end-to-end (setup -> build -> deploy -> run -> undeploy -> stop)

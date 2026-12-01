@@ -46,14 +46,17 @@ sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum 
 
 # The published classifier for this host. uname's os/arch tokens are normalized to the
 # arch spelling the ZIPs actually use (amd64, NOT x86_64 — that is the committed bin/ dir
-# spelling, translated by the caller) and the OS spelling (windows, not mingw/msys).
+# spelling, translated by the caller). Windows is intentionally NOT a published classifier:
+# the cross lane excludes windows-amd64 (the MinGW/dlltool cross-link never worked in the
+# no-egress build env), so a Windows host has nothing to resolve and fails fast here rather
+# than requesting a classifier that will never exist in Nexus.
 classifier_for_host() {
   local os arch
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   case "$os" in
     darwin) os=darwin ;;
     linux)  os=linux ;;
-    mingw*|msys*|cygwin*|windows*) os=windows ;;
+    mingw*|msys*|cygwin*|windows*) die "windows is not a published runtime-tools classifier (the cross lane excludes windows-amd64)." ;;
     *) die "unsupported OS for runtime-tools classifier: $(uname -s)" ;;
   esac
   arch="$(uname -m)"
@@ -98,6 +101,11 @@ if [ -n "${RUNTIME_TOOLS_ZIP:-}" ]; then
   unpack "${RUNTIME_TOOLS_ZIP}" local
   exit 0
 fi
+
+# The Nexus path needs curl (download) and python3 (parse maven-metadata). The RUNTIME_TOOLS_ZIP
+# override above returns before here, so an offline local-ZIP run needs neither — only unzip.
+command -v curl    >/dev/null 2>&1 || die "curl not found on PATH (needed to fetch from Nexus; or set RUNTIME_TOOLS_ZIP to a local ZIP)."
+command -v python3 >/dev/null 2>&1 || die "python3 not found on PATH (needed to parse maven-metadata; or set RUNTIME_TOOLS_ZIP to a local ZIP)."
 
 dir="$BASE/$GROUP_PATH/$ARTIFACT/$VERSION"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/runtime-tools"

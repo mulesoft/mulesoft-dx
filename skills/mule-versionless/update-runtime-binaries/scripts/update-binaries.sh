@@ -336,6 +336,12 @@ install_bin mule-ast    "${SRC_DIR}/mule-ast"
 # classifier ZIPs. Install it when present; otherwise leave the existing one untouched.
 if [ -f "${SRC_DIR}/mule-server" ]; then
   install_bin mule-server "${SRC_DIR}/mule-server"
+elif [ "${FROM_NEXUS}" != 1 ]; then
+  # Build mode always compiles mule-server (MASTER_TARGETS carries --bin mule-server, and cargo
+  # fails first if it can't), so a miss here is a real error — re-tighten the guard install_bin
+  # used to give. In nexus cross mode its absence is expected (the host ZIP owns it); mirror the
+  # connector relaxation below.
+  die "expected built binary missing: ${SRC_DIR}/mule-server"
 fi
 if [ -n "${DG_SRC}" ]; then install_bin descriptor-gen "${DG_SRC}"; fi
 
@@ -484,18 +490,45 @@ verify_fail() {
   exit 1
 }
 
+# Cross-classifier Nexus ZIPs carry only mule-ast + descriptor-gen (the host linux-amd64 ZIP owns
+# mule-server + connectors). On a host with no pre-existing mule-server there is nothing to run a
+# flow with, so the full setup -> build -> deploy -> run loop below cannot execute — and setup.sh
+# hard-requires mule-server. Fall back to a direct binary smoke of what WAS installed and skip the
+# app loop. This is a success, not a failure: the newly installed binaries are correct and kept
+# (restore_backup would have nothing to restore on a fresh platform anyway).
+if [ "${FROM_NEXUS}" = 1 ] && [ ! -f "${BIN}/mule-server" ]; then
+  echo "==> reduced verify (nexus cross-classifier install; no mule-server on this host)"
+  DG_SMOKE="${TMP_ROOT}/dg-smoke"
+  mkdir -p "${DG_SMOKE}"
+  "${BIN}/descriptor-gen" core --out-dir "${DG_SMOKE}" >/dev/null 2>&1 \
+    || verify_fail "descriptor-gen failed to run (likely an OS/arch mismatch in the Nexus ZIP)"
+  "${BIN}/mule-ast" --help >/dev/null 2>&1 || "${BIN}/mule-ast" --version >/dev/null 2>&1 \
+    || verify_fail "mule-ast failed to run (likely an OS/arch mismatch in the Nexus ZIP)"
+  echo
+  echo "VERIFICATION PASSED ✓ (reduced)"
+  echo "  mule-ast + descriptor-gen ran on this host"
+  echo "  build/deploy/run SKIPPED — no mule-server (cross ZIPs don't carry it; add it with --mule-repo)"
+  echo
+  echo "Updated ${UPDATED[*]} in ${BIN}"
+  echo "Backup of the previous binaries: ${BACKUP} (safe to delete once you're happy)."
+  exit 0
+fi
+
 echo "==> verifying: setup.sh"
 "${SKILL_DIR}/scripts/setup.sh" >/dev/null || verify_fail "setup.sh (binary smoke test) failed"
 
 VAPP="${TMP_ROOT}/verify-app"
-cp -R "${SKILL_DIR}/example-app" "${VAPP}"
+cp -R "${SKILL_DIR}/example-app" "${VAPP}" || verify_fail "could not stage example-app for verify"
 echo "==> verifying: build.sh (example-app)"
 "${SKILL_DIR}/scripts/build.sh" "${VAPP}" >/dev/null || verify_fail "build.sh failed"
-JAR="$(ls "${VAPP}"/target/*-mule-application-versionless.jar 2>/dev/null | head -1)"
+# `|| true`: ls exits non-zero when the glob matches nothing, and under `set -o pipefail` that
+# would trip `set -e` and abort HERE — before the verify_fail on the next line — leaving the
+# unverified binaries installed with no rollback. Let the explicit emptiness check own the failure.
+JAR="$(ls "${VAPP}"/target/*-mule-application-versionless.jar 2>/dev/null | head -1 || true)"
 [ -n "${JAR}" ] || verify_fail "no versionless jar produced"
 
 DEMO_JAR="${TMP_ROOT}/vselftest.jar"
-cp "${JAR}" "${DEMO_JAR}"
+cp "${JAR}" "${DEMO_JAR}" || verify_fail "could not stage built jar for deploy"
 
 export MULE_CONTROL_PORT="${VERIFY_CTRL_PORT}" MULE_APP_PORT="${VERIFY_APP_PORT_}"
 echo "==> verifying: runtime (control :${VERIFY_CTRL_PORT}  app :${VERIFY_APP_PORT_})"

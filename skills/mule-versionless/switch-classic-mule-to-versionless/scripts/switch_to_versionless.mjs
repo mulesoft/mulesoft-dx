@@ -10,9 +10,10 @@
 //      Mule-plugin dependency (<classifier>mule-plugin</classifier>, non-test scope).
 //      These are the app's candidate connectors. Versions are resolved through
 //      ${properties} and parent <dependencyManagement>, local files only.
-//   2. Derives each connector's versionless `name` (its XML namespace / prefix — the
-//      identity the versionless runtime resolves against) and keeps ONLY the ones
-//      whose prefix actually appears in the app's Mule XML (the "used in code" gate).
+//   2. Derives each connector's XML namespace / prefix and keeps ONLY the ones whose
+//      prefix actually appears in the app's Mule XML (the "used in code" gate). The
+//      prefix is used solely to decide whether a connector is used — it is NOT the value
+//      written to the manifest (that is the Maven artifactId; see step 3).
 //      Declared-but-unused deps are dropped from the manifest; a child-pom one is
 //      commented out of the pom (a parent-pom one is left in place, as parent POMs
 //      are never edited).
@@ -20,8 +21,10 @@
 //      are a special case: their child-pom dependency IS commented out, but they are
 //      NOT written to the manifest — the versionless runtime supplies them itself.
 //   3. MERGES the surviving connectors into project-manifest.json next to pom.xml
-//      (creating it if absent): existing connector names are retained, new ones are
-//      appended. A same-named file that is not a valid manifest is never clobbered.
+//      (creating it if absent), each as { groupId: org.mule.versionless.connectors,
+//      artifactId: <the pom dependency's Maven artifactId> }: existing connector
+//      artifactIds are retained, new ones are appended. A same-named file that is not a
+//      valid manifest is never clobbered.
 //   4. Comments out each newly-migrated connector <dependency> block in the CHILD
 //      pom.xml (parent POMs are never edited). Idempotent: the parser strips
 //      comments, so already-migrated deps are invisible on re-run.
@@ -41,7 +44,9 @@
 //
 // Output: a JSON report on stdout (see the `report` object below for its fields).
 // Manifest connectors are written as { "groupId": "org.mule.versionless.connectors",
-// "artifactId": "<xml-prefix>" }.
+// "artifactId": "<maven-artifactId>" } — the artifactId is the connector's Maven
+// artifactId from the pom dependency (e.g. "mule-http-connector"), the same coordinate
+// commented out of the pom.
 //
 // Exit code: 0 on success (including "nothing to migrate"), 1 only on a hard error
 // (no pom.xml, unrecognized existing manifest, manifest/pom write failure).
@@ -63,9 +68,10 @@ const MULE_PLUGIN_CLASSIFIER = "mule-plugin";
 const MANIFEST_FILE_NAME = "project-manifest.json";
 const MANIFEST_VERSION = "1.0.0";
 
-// Every manifest connector is written as { groupId, artifactId }. The connector's
-// versionless name (its XML namespace / prefix) is the artifactId; the groupId is
-// always this fixed value — the versionless runtime resolves connectors under it.
+// Every manifest connector is written as { groupId, artifactId }. The artifactId is the
+// connector's Maven artifactId taken verbatim from its pom dependency (e.g.
+// "mule-http-connector") — the same coordinate that gets commented out of the pom. The
+// groupId is always this fixed value — the versionless runtime resolves connectors under it.
 const MANIFEST_CONNECTOR_GROUP_ID = "org.mule.versionless.connectors";
 
 // With --stage, the switch is NON-DESTRUCTIVE: rather than editing the source tree it
@@ -335,9 +341,9 @@ function applyVersionlessPomChanges(raw) {
   return { text, changes, warnings };
 }
 
-// Read the connector names already declared in an existing project-manifest.json,
-// in order (each connector's name is its `artifactId`, or legacy `name`). Returns
-// { names: string[], parseError: string|null }. A missing file is
+// Read the connector artifactIds already declared in an existing project-manifest.json,
+// in order (each connector's identity is its Maven `artifactId`, or a legacy `name`).
+// Returns { names: string[], parseError: string|null }. A missing file is
 // { names: [] , parseError: null }. A malformed/unexpected file returns an empty
 // list WITH a parseError set, so the caller can refuse to overwrite rather than
 // silently wiping a hand-edited manifest.
@@ -355,8 +361,8 @@ function readExistingManifest(manifestPath) {
   const names = [];
   for (const entry of doc.connectors) {
     if (!entry || typeof entry !== "object") continue;
-    // New format stores the connector name in `artifactId`; accept the legacy
-    // name-only format (`name`) too so older manifests still merge cleanly.
+    // Current format stores the connector's Maven artifactId in `artifactId`; accept the
+    // legacy name-only format (`name`) too so older manifests still merge cleanly.
     const raw = typeof entry.artifactId === "string" && entry.artifactId.trim()
       ? entry.artifactId
       : (typeof entry.name === "string" ? entry.name : "");
@@ -547,21 +553,22 @@ function main() {
   }
   report.existingRetained = existing.names;
 
-  // Ordered union: existing names first (order preserved), then new names not already present.
-  const seenNames = new Set(existing.names);
-  const mergedNames = [...existing.names];
+  // Ordered union, keyed on the Maven artifactId: existing artifactIds first (order
+  // preserved), then this run's new ones not already present.
+  const seenArtifactIds = new Set(existing.names);
+  const mergedArtifactIds = [...existing.names];
   for (const c of report.newlyAdded) {
-    if (seenNames.has(c.name)) continue;
-    seenNames.add(c.name);
-    mergedNames.push(c.name);
+    if (seenArtifactIds.has(c.artifactId)) continue;
+    seenArtifactIds.add(c.artifactId);
+    mergedArtifactIds.push(c.artifactId);
   }
 
-  // Connectors are written as { groupId, artifactId }: the connector's versionless
-  // name (its XML namespace / prefix) is the artifactId that the runtime resolves
-  // against, under the fixed versionless connector groupId.
-  report.connectors = mergedNames.map((name) => ({
+  // Connectors are written as { groupId, artifactId }: the artifactId is the connector's
+  // Maven artifactId (the same coordinate commented out of the pom), under the fixed
+  // versionless connector groupId.
+  report.connectors = mergedArtifactIds.map((artifactId) => ({
     groupId: MANIFEST_CONNECTOR_GROUP_ID,
-    artifactId: name,
+    artifactId,
   }));
   const manifestDoc = {
     version: MANIFEST_VERSION,

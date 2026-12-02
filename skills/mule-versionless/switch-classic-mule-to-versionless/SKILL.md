@@ -3,7 +3,7 @@ name: switch-classic-mule-to-versionless
 description: >
   Switch a classic (versioned) Mule application to a versionless app: it edits the
   project's pom.xml and writes a project-manifest.json that declares the app's connectors
-  by name. By default it edits the source tree in place; pass --stage to switch
+  by their Maven groupId/artifactId. By default it edits the source tree in place; pass --stage to switch
   NON-DESTRUCTIVELY into a staged copy of the project under target/versionless-staging/
   instead, leaving the source untouched. First gates on switchability by running the
   switch validator and refuses to switch while any blocker remains. When the prompt also
@@ -33,9 +33,10 @@ metadata:
 You are a MuleSoft tooling specialist converting a classic (versioned connector usage) Mule 4
 application into a **versionless** application.
 
-Switching to versionless means the app no longer pins each connector to a Maven
-coordinate in `pom.xml`. Instead, a `project-manifest.json` sibling of `pom.xml`
-declares the connectors by name, and the versionless runtime resolves them. This
+Switching to versionless means the app no longer pins each connector to a *versioned*
+Maven coordinate in `pom.xml`. Instead, a `project-manifest.json` sibling of `pom.xml`
+declares the connectors by their (version-free) groupId/artifactId, and the versionless
+runtime resolves them. This
 skill performs that switch standalone — no IDE, no platform connection, no network.
 
 **By default the switch edits your source tree in place** — it rewrites `pom.xml` and
@@ -98,23 +99,27 @@ passes it:
    `<dependency>` is commented out of the child pom like a migrated connector, but they
    are deliberately **not** written to the manifest, because the versionless runtime
    supplies them itself.
-2. Derives each connector's versionless **name** — its Mule XML namespace / prefix
-   (the identity the versionless runtime resolves against, e.g. `http`, `salesforce`,
-   `os`) — cross-checking the namespaces actually declared in the app's Mule XML.
+2. Derives each connector's Mule XML namespace / prefix (e.g. `http`, `salesforce`,
+   `os`) and cross-checks it against the namespaces actually declared in the app's Mule
+   XML — this is the **used-in-code gate** (Step 1). The prefix is used only to decide
+   whether a connector is used; it is **not** written to the manifest.
 3. **Writes** `project-manifest.json` next to `pom.xml` (in the staged copy under
    `--stage`), merging in any manifest already present. Each connector is written as
-   `{ groupId, artifactId }` — the versionless name (XML namespace / prefix) is the
-   `artifactId` the runtime resolves against, under the fixed groupId
-   `org.mule.versionless.connectors`:
+   `{ groupId, artifactId }` — the `artifactId` is the connector's **Maven artifactId**,
+   taken verbatim from its pom `<dependency>` (the same coordinate commented out of the
+   pom), under the fixed groupId `org.mule.versionless.connectors`:
    ```json
    {
      "version": "1.0.0",
      "connectors": [
-       { "groupId": "org.mule.versionless.connectors", "artifactId": "http" },
-       { "groupId": "org.mule.versionless.connectors", "artifactId": "salesforce" }
+       { "groupId": "org.mule.versionless.connectors", "artifactId": "mule-http-connector" },
+       { "groupId": "org.mule.versionless.connectors", "artifactId": "mule-salesforce-connector" }
      ]
    }
    ```
+   For example, a pom dependency with `<artifactId>mule-http-connector</artifactId>` and
+   `<classifier>mule-plugin</classifier>` becomes
+   `{ "groupId": "org.mule.versionless.connectors", "artifactId": "mule-http-connector" }`.
    A source manifest's connectors are **retained**; only genuinely-new connectors
    (used in code and still uncommented in the pom) are appended. A core-only app (no
    connectors) still becomes versionless — the manifest is written with an empty
@@ -176,10 +181,14 @@ tree under `target/versionless-staging/` (or point it at the staging dir directl
 
 ### Rules that always apply
 
-1. **Never invent a connector name.** Use only the `name` the script derived. When
-   the script reports `nameConfirmed: false` for a connector, stop and reconcile it
-   against the app's real XML prefix before writing — a wrong name breaks runtime
-   resolution.
+1. **The manifest artifactId is the pom's, never invented.** Each connector's manifest
+   `artifactId` is copied verbatim from its pom `<dependency>` — never hand-write a
+   different value. The script also derives each connector's XML prefix purely to run the
+   used-in-code gate; when that prefix is unconfirmed the connector lands in
+   `declaredButUnused[]` and is **dropped** from the manifest. If such a connector really
+   is used (its real XML prefix differs from what the artifactId implied), that is a false
+   drop — reconcile it against the app's XML before accepting the result, rather than
+   assuming the drop was correct.
 2. **Merge, never lose entries.** A pre-existing `project-manifest.json` is read and
    its connectors are retained; this run only appends connectors that are still
    uncommented in the pom. If a same-named file exists but isn't a valid manifest, the
@@ -284,8 +293,8 @@ Read the JSON report:
 
 - **`staged`** — `true` when `--stage` will write into a staged copy; `false` when the source tree will be edited in place.
 - **`stagingDir`** — where the staged versionless copy will be written (`<projectDir>/target/versionless-staging`), or `null` when editing source in place.
-- **`connectors[]`** — the final, merged manifest (each `{ groupId, artifactId }`): retained + newly added.
-- **`existingRetained[]`** — connector names carried over from a manifest found in source.
+- **`connectors[]`** — the final, merged manifest (each `{ groupId, artifactId }`, artifactId = the pom's Maven artifactId): retained + newly added.
+- **`existingRetained[]`** — connector artifactIds carried over from a manifest found in source.
 - **`newlyAdded[]`** — connectors migrated on this run (declared **and** used in code); empty means the source declares no new connectors.
 - **`declaredButUnused[]`** — mule-plugin deps whose namespace is not used in `src/main/mule`; excluded from the manifest. Child-pom ones are commented out of the pom; parent-pom ones are left in place (parent POMs are not edited).
 - **`manifestExcluded[]`** — runtime-provided modules (e.g. `mule-apikit-module`) that are commented out of the pom but intentionally **not** written to the manifest.
@@ -298,7 +307,8 @@ Read the JSON report:
 Review **`declaredButUnused[]`**: an entry there is either genuinely unused (correctly
 dropped) or a connector whose real XML prefix differs from what was derived from its
 artifactId (a false drop). Cross-check against `xmlPrefixes[]`; if a listed connector
-IS used, add its correct name to the manifest manually rather than guessing.
+IS used, add it to the manifest manually (as `{ groupId: "org.mule.versionless.connectors",
+artifactId: "<its-pom-artifactId>" }`) and restore its dependency, rather than guessing.
 
 ### Step 4: Get confirmation, then switch
 
@@ -387,9 +397,13 @@ confirm — in those cases the report stays for the user to act on.
   discard it, just delete that dir (keep `target/` in `.gitignore`, usually already there).
   ❌ Don't hand-edit the pom to "make it versionless" — let the script flip packaging and
   the plugin version so both stay consistent.
-- **Reconcile unconfirmed names.** ✅ Trust `xmlPrefixes[]` over the artifactId when
-  they disagree (e.g. `mule-objectstore-connector` → `os`). ❌ Never write a name the
-  XML doesn't support just because it was derived from the artifactId.
+- **Reconcile false drops.** The manifest `artifactId` is always the pom's Maven
+  artifactId — but whether a connector is *kept* depends on matching its derived XML
+  prefix against `xmlPrefixes[]`. ✅ When a connector in `declaredButUnused[]` IS actually
+  used (its real prefix differs from the one derived from its artifactId, e.g.
+  `mule-objectstore-connector` → `os`), restore it: add `{ groupId:
+  "org.mule.versionless.connectors", artifactId: "<its-pom-artifactId>" }` to the manifest
+  and uncomment its dependency. ❌ Don't accept a drop without checking `xmlPrefixes[]`.
 - **Empty is valid.** ✅ A core-only app correctly produces an empty `connectors`
   array — it is still versionless. Don't treat that as an error.
 
@@ -399,8 +413,9 @@ confirm — in those cases the report stays for the user to act on.
 wrong directory. Pass the folder that contains `pom.xml`.
 
 **A connector has `version: null` in the manifest:** its version lives in a parent
-POM or BOM not readable on disk. This is fine for versionless resolution (name is
-what matters), but make the parent available and re-run if you want the version recorded.
+POM or BOM not readable on disk. This is fine for versionless resolution (the version is
+dropped anyway — only the groupId/artifactId are recorded), but make the parent available
+and re-run if you want the version resolved for the report.
 
 **A connector is missing from the manifest:** first confirm it is declared with
 `<classifier>mule-plugin</classifier>` and is not `<scope>test</scope>` (test-scoped
@@ -409,8 +424,9 @@ modules such as `mule-apikit-module` are commented out of the pom but intentiona
 out of the manifest (the runtime supplies them), so this is expected. Otherwise check
 `declaredButUnused[]` — the connector's namespace was not found in `src/main/mule`, so it
 was treated as unused (and, if it was in the child pom, commented out there). If it really
-is used, its XML prefix differs from the name derived from its artifactId; add the correct
-name to the manifest manually and uncomment the dependency.
+is used, its XML prefix differs from the one derived from its artifactId; add it to the
+manifest manually (`{ "groupId": "org.mule.versionless.connectors", "artifactId":
+"<its-pom-artifactId>" }`) and uncomment the dependency.
 
 **A connector dependency was not commented out:** it is declared in a parent POM
 (the script only edits the child pom) or the block contained a nested comment — check
@@ -433,12 +449,13 @@ exists but isn't a valid manifest (bad JSON, or no `connectors` array). The scri
 not clobber it. Inspect and fix or remove the file, then re-run.
 
 **Later, deploy fails `app requires connectors not installed on this host: <name>`:**
-this script writes each connector's `name` as its **XML namespace prefix** (e.g.
-`http`), but the versionless runtime matches a connector by its **canonical extension
-name**, case-sensitively (e.g. `HTTP`). If a converted app fails to deploy on the
-runtime with this error even though the connector is present, correct the case of that
-connector's `name` in `project-manifest.json` to the extension's canonical name and
-rebuild. See **skill build-run-versionless-app** (Rule 5) for the runtime-side detail.
+this script writes each connector's `artifactId` as its **Maven artifactId** taken from
+the pom dependency (e.g. `mule-http-connector`). The versionless runtime resolves each
+manifest connector by its `groupId`/`artifactId`, case-sensitively. If a converted app
+fails to deploy with this error even though the connector is present, confirm the
+`artifactId` in `project-manifest.json` exactly matches the coordinate the runtime
+resolves against. See **skill build-run-versionless-app** (Rule 5) for the runtime-side
+detail.
 
 ## Related Skills
 

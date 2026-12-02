@@ -30,8 +30,9 @@ You are a MuleSoft tooling specialist taking a **versionless** Mule application
 from source to a running flow, entirely offline.
 
 A versionless app declares its connectors in `project-manifest.json` — each as
-`{ "groupId": "org.mule.versionless.connectors", "artifactId": "<name>" }` (not by
-the app's own Maven coordinate in `pom.xml`) and uses
+`{ "groupId": "org.mule.versionless.connectors", "artifactId": "<connector-maven-artifactId>" }`,
+e.g. `mule-http-connector` (the connector's Maven artifactId, version-free, under the fixed
+versionless groupId — not the app's own Maven coordinate in `pom.xml`) and uses
 `<packaging>mule-application-versionless</packaging>`. Building one is not a
 plain `mvn package`: the build shells out to two native binaries and fetches
 connector schemas from an exchange, and the result runs on a native runtime, not
@@ -150,11 +151,13 @@ location, so they work from any CWD.
    deploy yields a long app name — that is expected; copy the exact `name` from
    the deploy response, or pass your own name to `deploy`.
 5. **Connector `artifactId` values in `project-manifest.json` are matched case-sensitively.**
-   Each connector is `{ "groupId": "org.mule.versionless.connectors", "artifactId": "<name>" }`,
-   and the `artifactId` must equal the connector's canonical extension name — `HTTP`, not
-   `http`. The runtime does an exact-name lookup against the loaded library, so a
-   case mismatch deploys as `app requires connectors not installed on this host`
-   even when the connector is bundled.
+   Each connector is `{ "groupId": "org.mule.versionless.connectors", "artifactId": "<connector-maven-artifactId>" }`,
+   where the `artifactId` is the connector's Maven artifactId — e.g. `mule-http-connector`
+   — copied verbatim from the pom dependency the switch moved into the manifest. The
+   runtime does an exact, case-sensitive lookup against the loaded connector library, so a
+   mismatched or altered `artifactId` deploys as `app requires connectors not installed on
+   this host` even when the connector is bundled. Keep the `artifactId` exactly as the
+   switch wrote it.
 6. **Every request to the app port needs the app name header.** The runtime keeps
    one route table per app. `deploy-run.sh deploy` sends `{"name","path"}` to
    `POST /apps`. The name defaults to the jar's file stem, sanitized to 1–128
@@ -313,8 +316,10 @@ Rebuild with `build.sh` and confirm the `✓` line.
 runtime could not load a connector the app's `project-manifest.json` declares. Either
 (a) the connector library is missing from `bin/<os>-<arch>/connectors/` — rebuild it
 per [Unsupported platform](#unsupported-platform) or run **skill
-update-runtime-binaries**; (b) the manifest name's **case** is wrong (use `HTTP`, not
-`http` — see Rule 5); or (c) the connector library and `mule-server` were built from
+update-runtime-binaries**; (b) the manifest `artifactId` does not match the connector
+coordinate the runtime resolves against — it must be the connector's Maven artifactId
+exactly as the switch wrote it (e.g. `mule-http-connector`), not hand-altered — see
+Rule 5; or (c) the connector library and `mule-server` were built from
 different refs, so their ABI versions differ — the server log shows
 `'mule_extension' library version mismatch`. Rebuild both from the same ref.
 

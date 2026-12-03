@@ -3,9 +3,12 @@ name: setup-aws-cross-account-scanner
 description: >-
   Set up AWS IAM hub and spoke roles for MuleSoft cross-account scanning of
   Bedrock agents, AgentCore agents, AgentCore Runtime MCP servers, and API Gateway
-  REST APIs. Use when provisioning scanner permissions, deploying scanner
-  CloudFormation stacks or StackSets, enabling organization account discovery or
-  automatic spoke enrollment, validating AWS role access, or removing this setup.
+  REST APIs. TRIGGER when: the user asks to set up AWS hub/spoke scanning roles,
+  deploy scanner CloudFormation stacks or StackSets, enable Organizations
+  discovery or automatic spoke enrollment, validate AWS role access, or tear down
+  this AWS setup. DO NOT TRIGGER when: the user only wants to create or configure
+  a MuleSoft scanner connection (use skill setup-service-scanner), or run an
+  already configured scanner (use skill run-service-scan-and-view-results).
 allowed-tools: Bash Read AskUserQuestion
 ---
 

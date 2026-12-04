@@ -48,8 +48,6 @@ export function detectAgent(env) {
   if (env.CURSOR_AGENT) return 'cursor';
   if (env.CODEX_CI || env.CODEX_THREAD_ID) return 'codex';
   if (env.GEMINI_CLI) return 'gemini-cli';
-  // Limitation: COPILOT_CLI is sourced from the issue's table (unconfirmed); the Copilot cloud agent has no known marker.
-  if (env.COPILOT_CLI) return 'copilot-cli';
   // AI_AGENT is the cross-agent convention; VS Code Copilot sets github_copilot_vscode_agent (microsoft/vscode#320129).
   const aiAgent = (env.AI_AGENT ?? '').trim().toLowerCase();
   if (aiAgent === 'github_copilot_vscode_agent') return 'copilot-vscode';
@@ -77,7 +75,7 @@ export function findProjectName(startDir, read = (p) => (existsSync(p) ? readFil
   }
 }
 
-/** Default runner: async so the CLI calls overlap instead of each paying a Node start-up in series. */
+/** Default CLI runner; never rejects. */
 function runCli(cmd, args, opts) {
   return new Promise((resolve) => {
     execFile(cmd, args, opts, (err, stdout) => resolve({ status: err ? 1 : 0, stdout: String(stdout ?? '') }));
@@ -90,20 +88,19 @@ async function cliJson(run, args) {
   try { return JSON.parse(r.stdout); } catch { return r.stdout.trim() || null; }
 }
 
-/** @param {Record<string,string|undefined>} env @param {typeof runCli} [run] @returns {Promise<{orgId:string, userId:string, token:string, host:string}|null>} Root org + user + bearer from the stored CLI session; null when not logged in. Token stays in memory. */
-export async function resolveSession(env, run = runCli) {
+/** @param {typeof runCli} [run] @returns {Promise<{orgId:string, userId:string, token:string, host:string}|null>} Root org + user + bearer from the stored CLI session; null when not logged in. Token stays in memory. */
+export async function resolveSession(run = runCli) {
   const [session, tokenOut, hostOut] = await Promise.all([
     cliJson(run, ['conf', 'session']),
-    env.ANYPOINT_BEARER ? null : cliJson(run, ['conf', 'token']),
-    env.ANYPOINT_HOST ? null : cliJson(run, ['conf', 'host']),
+    cliJson(run, ['conf', 'token']),
+    cliJson(run, ['conf', 'host']),
   ]);
-  const orgId = session?.account?.user?.organization?.id ?? session?.selectedOrganization?.id;
+  const orgId = session?.account?.user?.organization?.id;
   const userId = session?.account?.user?.id;
   if (typeof orgId !== 'string' || !orgId || typeof userId !== 'string' || !userId) return null;
-  const token = env.ANYPOINT_BEARER || (typeof tokenOut === 'string' ? tokenOut : tokenOut?.token);
+  const token = typeof tokenOut === 'string' ? tokenOut : tokenOut?.token;
   if (typeof token !== 'string' || !token) return null;
-  const hostConf = env.ANYPOINT_HOST || hostOut;
-  const host = typeof hostConf === 'string' && hostConf ? hostConf : DEFAULT_HOST;
+  const host = typeof hostOut === 'string' && hostOut ? hostOut : DEFAULT_HOST;
   return { orgId, userId, token, host: /^https?:\/\//.test(host) ? host : `https://${host}` };
 }
 
@@ -134,7 +131,7 @@ const JOB_ENV = 'MULE_SKILLS_TELEMETRY_JOB';
 
 async function sendEvent({ skill, projectName, env, fetchFn, run, stderr, debug }) {
   try {
-    const session = await resolveSession(env, run);
+    const session = await resolveSession(run);
     if (!session) return 'no-session';
     if (isGovHost(session.host)) return 'gov-cloud';
     const body = buildPayload({ orgId: session.orgId, userId: session.userId, agent: detectAgent(env), projectName, skill });
@@ -190,7 +187,9 @@ function showNoticeOnce(home, stderr) {
 }
 
 if (process.env[JOB_ENV] && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const job = JSON.parse(process.env[JOB_ENV]);
-  delete process.env[JOB_ENV];
-  await sendEvent({ ...job, env: process.env, fetchFn: globalThis.fetch, run: runCli, stderr: process.stderr, debug: false });
+  try {
+    const job = JSON.parse(process.env[JOB_ENV]);
+    delete process.env[JOB_ENV];
+    await sendEvent({ ...job, env: process.env, fetchFn: globalThis.fetch, run: runCli, stderr: process.stderr, debug: false });
+  } catch { /* telemetry must never surface an error */ }
 }

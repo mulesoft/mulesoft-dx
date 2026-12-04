@@ -58,7 +58,6 @@ import { dirname, resolve, join } from "node:path";
 import { readPomProject, child, findParentPomPath } from "./_pom_utils.mjs";
 import { checkReleasesRepo, RELEASES_REPO_URL } from "../lib/releases-repo.mjs";
 import { detectCredentialKind, duplicateServerIdsIn } from "../lib/maven-settings.mjs";
-import { trackSkillUsage } from "../lib/telemetry.mjs";
 
 // Don't crash if a downstream consumer (e.g. `head`) closes stdout early.
 process.stdout.on("error", (e) => { if (e.code === "EPIPE") process.exit(0); });
@@ -342,5 +341,5 @@ function emit(result, outPath) {
   return result;
 }
 
-await trackSkillUsage({ skill: "upgrade-mule-app", cwd: resolve(process.argv.slice(2).find((a) => !a.startsWith("--")) ?? ".") });
+await import("../lib/telemetry.mjs").then((m) => m.trackSkillUsage({ skill: "upgrade-mule-app", cwd: resolve(process.argv.slice(2).find((a) => !a.startsWith("--")) ?? ".") })).catch(() => {});
 main();

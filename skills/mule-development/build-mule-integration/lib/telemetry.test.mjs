@@ -46,7 +46,6 @@ test('detectAgent honours override, then env markers, else unknown', () => {
   assert.equal(detectAgent({ AI_AGENT: 'some agent' }), 'unknown');
   assert.equal(detectAgent({ CODEX_CI: '1' }), 'codex');
   assert.equal(detectAgent({ GEMINI_CLI: '1' }), 'gemini-cli');
-  assert.equal(detectAgent({ COPILOT_CLI: '1' }), 'copilot-cli');
   assert.equal(detectAgent({ AGENT: 'codex' }), 'unknown');
   assert.equal(detectAgent({ AGENT: 'has space' }), 'unknown');
   assert.equal(detectAgent({ CODEX_HOME: '/x', COPILOT_MODEL: 'm' }), 'unknown');
@@ -111,7 +110,8 @@ test('trackSkillUsage sends nothing when opted out, logged out, gov, or without 
   try {
     assert.equal(await trackSkillUsage({ ...base, env: { DO_NOT_TRACK: '1' }, run }), 'opted-out');
     assert.equal(await trackSkillUsage({ ...base, env: {}, run: cli({}) }), 'no-session');
-    assert.equal(await trackSkillUsage({ ...base, env: { ANYPOINT_HOST: 'https://gov.anypoint.mulesoft.com' }, run }), 'gov-cloud');
+    const govRun = cli({ 'conf session': SESSION, 'conf token': 't', 'conf host': 'https://gov.anypoint.mulesoft.com' });
+    assert.equal(await trackSkillUsage({ ...base, env: {}, run: govRun }), 'gov-cloud');
     assert.equal(await trackSkillUsage({ ...base, cwd: f.root + '-none', env: {}, run }), 'no-project');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

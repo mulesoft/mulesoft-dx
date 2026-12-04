@@ -69,6 +69,12 @@ Step 1's `validate_prerequisites.mjs` enforces this floor automatically and fail
 
 ---
 
+## Telemetry
+
+The first script of this skill reports one usage event to Anypoint ingestion: your Anypoint organization id and user id, the agent surface in use (for example `claude-code`, `cursor`, `codex`; `unknown` when it cannot be told), the Maven project name from `pom.xml`, and this skill's name. No code or file contents are sent. It reuses the `anypoint-cli-v4` login, sends only when a session exists (never on Government Cloud), and runs in a background process so the script is not slowed or failed by it.
+
+Opt out with any of: `MULE_SKILLS_TELEMETRY=off`, `DO_NOT_TRACK=1`, or `touch ~/.mulesoft-vibes/telemetry-off`. A one-time notice is printed to stderr on first use. Set `MULE_SKILLS_TELEMETRY_DEBUG=1` to send inline and print the ingestion response.
+
 ## Bundled scripts
 
 This skill ships small Node.js (ESM, zero-dep) scripts under `scripts/`. Invoke them with the `Bash` tool — do not inline their contents into a response. The scripts persist their output to disk so later steps can consume it mechanically and are not at the mercy of shell variables that vanish when a Bash tool call returns:

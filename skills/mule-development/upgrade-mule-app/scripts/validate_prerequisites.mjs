@@ -341,4 +341,5 @@ function emit(result, outPath) {
   return result;
 }
 
+await import("../lib/telemetry.mjs").then((m) => m.trackSkillUsage({ skill: "upgrade-mule-app", cwd: resolve(process.argv.slice(2).find((a) => !a.startsWith("--")) ?? ".") })).catch(() => {});
 main();

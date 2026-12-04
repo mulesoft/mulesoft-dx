@@ -38,6 +38,13 @@ SERVER="${BIN_DIR}/mule-server"
 CONNECTOR_DIR="${MULE_CONNECTOR_DIR:-${BIN_DIR}/connectors}"
 CONTROL_PORT="${MULE_CONTROL_PORT:-9090}"
 APP_PORT="${MULE_APP_PORT:-8081}"
+# The runtime image (root BUILD.bazel) supplies MULE_MAX_PAYLOAD_BYTES; the standalone server has no
+# built-in default and panics at startup without it. Mirror the image default (1 MiB); honor an override.
+MAX_PAYLOAD_BYTES="${MULE_MAX_PAYLOAD_BYTES:-1048576}"
+# Apps stage under this root at deploy time. The server's own default is /opt/mule/deployments (the
+# image's writable path), which a laptop/CI checkout lacks, so deploy fails there. Stage under a
+# writable per-control-port temp dir so deploy works out of the box; honor a caller override.
+DEPLOYMENTS_DIR="${MULE_DEPLOYMENTS_DIR:-${TMPDIR:-/tmp}/mule-deployments-${CONTROL_PORT}}"
 CONTROL="http://127.0.0.1:${CONTROL_PORT}"
 PIDFILE="${TMPDIR:-/tmp}/mule-server-${CONTROL_PORT}.pid"
 LOGFILE="${TMPDIR:-/tmp}/mule-server-${CONTROL_PORT}.log"
@@ -72,7 +79,9 @@ case "${cmd}" in
       echo "mule-server already running (pid $(cat "${PIDFILE}"))."; exit 0
     fi
     [ -x "${SERVER}" ] || { echo "ERROR: ${SERVER} missing — run scripts/setup.sh first." >&2; exit 1; }
+    mkdir -p "${DEPLOYMENTS_DIR}"
     MULE_CONTROL_PORT="${CONTROL_PORT}" MULE_APP_PORT="${APP_PORT}" MULE_CONNECTOR_DIR="${CONNECTOR_DIR}" \
+      MULE_MAX_PAYLOAD_BYTES="${MAX_PAYLOAD_BYTES}" MULE_DEPLOYMENTS_DIR="${DEPLOYMENTS_DIR}" \
       "${SERVER}" >"${LOGFILE}" 2>&1 &
     echo $! > "${PIDFILE}"
     # Poll /health rather than sleep — the server binds in well under a second, but be robust.
@@ -95,7 +104,10 @@ case "${cmd}" in
     fi
     ;;
   deploy)
-    jar="$(cd "$(dirname "${1:?usage: deploy <jar> [name]}")" && pwd)/$(basename "${1}")"
+    # Resolve to a physical path (pwd -P): the server's AppFileService refuses to open an artifact
+    # through any symlinked path component, and macOS temp dirs sit under /var→/private/var and /tmp
+    # symlinks. A logical `pwd` would hand the server a symlinked prefix and the deploy would 400.
+    jar="$(cd "$(dirname "${1:?usage: deploy <jar> [name]}")" && pwd -P)/$(basename "${1}")"
     name="${2:-$(app_name_of "${jar}")}"
     curl -fsS -XPOST "${CONTROL}/apps" -H 'content-type: application/json' \
       -d "{\"name\":\"${name}\",\"path\":\"${jar}\"}"

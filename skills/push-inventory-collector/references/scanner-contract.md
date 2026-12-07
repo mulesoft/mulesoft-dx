@@ -9,7 +9,7 @@ discovery and field mapping are dynamic; these scanner semantics are not.
 - ZIP contract
 - Authentication directions
 - Push and commit
-- Ownership boundary
+- After commit
 
 ## Configuration and asset type
 
@@ -24,8 +24,6 @@ discovery and field mapping are dynamic; these scanner semantics are not.
   stdout) is identical across providers and languages. Only provider auth fields
   and inventory calls change.
 - Do not ask for separate configuration ids by asset subtype.
-- Do not add a Java scanner, provider credential model, or provider request to
-  Agent Scanner for a customer-hosted adapter.
 
 ## ZIP contract
 
@@ -42,12 +40,12 @@ Required entries:
 Optional entries:
 
 ```text
-<externalId>/instances/external.json      required in practice for agent, see below
+<externalId>/instances/external.json      required in practice for an uploaded agent, see below
 <externalId>/instances/unmanaged.json
 <externalId>/documentation/home.md
 ```
 
-`instances/external.json` is `{"instances": {"<instance name>": {"consumerUrl": "<http or https URL>"}}}`. Each entry may also carry `tags`, `policies`, and `metadata`. `consumerUrl` is required and must be http or https. A zip with no `instances/` file publishes the asset with **no** instance. The scanner always sends an instances list on the push path, and an empty one means "publish none". For `agent`, always write one entry per serving endpoint.
+`instances/external.json` is `{"instances": {"<instance name>": {"consumerUrl": "<http or https URL>"}}}`. Each entry may also carry `tags`, `policies`, and `metadata`. `consumerUrl` is required and must be http or https. A zip with no `instances/` file publishes the asset with **no** instance. For `agent` with an http(s) endpoint, always write one entry per serving endpoint. The one exception is an agent with no http or https endpoint (`agent-card-normalization.md` Order step 7): its inspect zip has no `instances/` folder and is never uploaded.
 
 `config.json`:
 
@@ -60,29 +58,29 @@ Optional entries:
 }
 ```
 
-`name` is required, at most 255 characters. `description` is optional. Publication keeps at most 250 characters, so write `abbreviate(description)`: over 250 characters, the first 247 plus `...`, as the managed `ProjectBundler` does. Do not put custom metadata in `description`.
+`name` is required, at most 255 characters. `description` is optional. Publication keeps at most 250 characters, so shorten longer descriptions to the first 247 characters plus `...`. Do not put custom metadata in `description`.
 
-`properties` is optional. The scanner stores it and uses it when deciding whether the asset changed. Publication does not copy it onto the Exchange asset. The published properties are `platform` and `provenance` only.
+`properties` is optional. Custom properties in this object do not appear on the published Exchange asset. The published properties are `platform` and `provenance` only.
 
 Artifact file by type:
 
 | Type | Artifact | Validation |
 |---|---|---|
 | `agent` | `a2a-card.json`, `a2a-v1-card.json`, or `other-card.json` | Exchange agent-fabric `agent_card` / `agent_card_v1` / `other_card` (1.2609.1), then a callable HTTP URL via `url` or `supportedInterfaces` |
-| `mcp` | `mcp-metadata.json` | Exchange `mcp_metadata` 1.2609.1. `transport.kind` is `streamableHttp`, `sse`, or `stdio`. `sse` needs `ssePath` (copy `path` into it when that is all the provider sent). The endpoint in `path` / `ssePath` must be a full http(s) URL: it is the only source of the MCP instance, and `instances/external.json` is ignored for MCP. `capabilities` is the four booleans `tools`, `resources`, `prompts`, `logging`, as managed writes them. Omit `platform`. Keep `protocolVersion` only for `2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25`. Omit `serverInfo`. |
+| `mcp` | `mcp-metadata.json` | Exchange `mcp_metadata` 1.2609.1. `transport.kind` is `streamableHttp`, `sse`, or `stdio`. `sse` needs `ssePath` (copy `path` into it when that is all the provider sent). The endpoint in `path` / `ssePath` must be a full http(s) URL: it is the only source of the MCP instance, and `instances/external.json` is ignored for MCP. `capabilities` is the four booleans `tools`, `resources`, `prompts`, `logging`, based on the server response. Omit `platform`. Keep `protocolVersion` only for `2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25`. Omit `serverInfo`. |
 | `rest-api` | `oas.json` or `oas.yaml` | OpenAPI `3.x.y` or Swagger `2.0`, plus `info.title`, `info.version`, and `paths`. Preserve the provider export. |
 
-The scanner validates the artifact exactly as uploaded (Draft 7). Its only rewrite moves a top-level `url` on a v1 card into `supportedInterfaces`. So:
+Use the [push scanner payload schemas](./push-scanner-payload-schemas.md) to validate the artifact (Draft 7). For a v1 card, supply its endpoint in `supportedInterfaces`. Apply these rules before uploading:
 
 - JSON `null` is rejected in every agent card field. Drop nulls before writing.
 - `agent_card_v1` sets `additionalProperties: false` on every object. A v1 card with any key the schema does not define is rejected, for example a top-level `protocolVersion` or an interface `transport`.
 - `agent_card` requires `name`, `description`, `version`, `protocolVersion`, `url`, `capabilities`, `defaultInputModes`, `defaultOutputModes`, and `skills`. Each skill requires `id`, `name`, `description`, and `tags`. `provider` requires `organization` and `url`.
 
-Agent artifact: run `normalize_agent_card` from `agent-card-normalization.md`. It drops nulls, stamps the provider's invoke URL, fills the defaults, keeps only the keys the schema defines, and picks the artifact:
+Agent artifact: follow the rules in `agent-card-normalization.md`. The script drops nulls, stamps the provider's invoke URL, fills the defaults, keeps only the keys the schema defines, and picks the artifact:
 
 1. `supportedInterfaces` or `supported_interfaces` and no top-level `url` → `a2a-v1-card.json`.
 2. Any other A2A card → `a2a-card.json`, with the missing required keys filled.
-3. A card the provider catalog builds from provider-native, non-A2A fields → `other-card.json`.
+3. A card the approved mapping builds for a provider-native protocol → `other-card.json`.
 4. No http or https URL after the stamp and the endpoint fallback (`agent-card-normalization.md`, Order step 6) → print the WARNING, set url to empty, write the zip, do not upload that agent (the scanner returns 422 for it), and commit with `complete: false`.
 
 Missing `skills` or `protocolVersion` is not a reason to skip an agent that has an HTTP URL.
@@ -103,7 +101,7 @@ A refused `/push` or `/commit` returns `{"reason": "<code>", "message": "<text>"
 | 409 | `STALE_WORKSPACE_RUN` | The workspace run is no longer current. |
 | 422 | `INVALID_PROJECT_CONFIG` | `config.json` lacks `name` or `type`. |
 | 422 | `CLASSIFIER_MISMATCH` | `type` is not this configuration's asset type. |
-| 422 | `ARTIFACT_SCHEMA_INVALID` | Schema failure. `message` holds up to three errors, each cut to 180 characters, with `/` shown as `.` and URLs removed. |
+| 422 | `ARTIFACT_SCHEMA_INVALID` | The artifact does not match its schema. Inspect the response message. |
 | 422 | `ARCHIVE_LIMIT_EXCEEDED`, `ASSET_CAP_EXCEEDED` | Zip too large, or the workspace is at its staged-asset cap. |
 | 422 | `NOT_A_PUSH_CONFIGURATION` | The id is a pull scanner configuration. |
 
@@ -113,12 +111,7 @@ configuration asset type.
 
 ## Authentication directions
 
-Provider credentials are used only by the generated script to read the customer
-system. They never enter the ZIP or MuleSoft request. For AWS SigV4, select
-`default-chain`, `profile`, or `access-keys` explicitly. Temporary `ASIA` keys
-in access-keys mode require `AWS_SESSION_TOKEN` in the selected file or
-parameters source. Do not prompt for that token. Strip wrapping quotes before
-ASIA detection; see `generated-script-standard.md`.
+Provider credentials are used only with the documented provider APIs. Complete the selected authentication flow, including temporary session inputs when applicable, before sending an inventory request.
 
 MuleSoft authentication uses a Connected App client id and client secret scoped
 for the customer's organization. Mint the bearer token with:
@@ -157,11 +150,11 @@ Content-Type: multipart/form-data
 file=<zip bytes>
 ```
 
-Success is HTTP 202 (`PushWorkspaceUploadResponse`) with `assetId` (the ZIP's
+Success is HTTP 202 with `assetId` (the ZIP's
 single top-level project dir name), `action` (`created` or `replaced`), and
 `workspaceRunId`. Require every successful upload in one invocation to return
 the same workspace id. The same ZIP directory name replaces the staged object.
-Exchange is not called. An id left out of a later `POST /push` stays staged.
+Publication begins after commit. An id left out of a later `POST /push` stays staged.
 Remove it before commit with `DELETE .../push/{externalId}`.
 
 When the script needs a `workspaceRunId` without having uploaded yet
@@ -172,7 +165,7 @@ GET {ANYPOINT_BASE}/agent-scanner/api/v1/organizations/{organizationId}/scanner-
 Authorization: Bearer <token>
 ```
 
-Success is HTTP 200 (`PushWorkspaceStateResponse`) with `workspaceRunId`,
+Success is HTTP 200 with `workspaceRunId`,
 `generation` (always 0, deprecated), `stagedAssetCount`, `assetCap`,
 `remainingCapacity`, `hitAssetCap`, `commitAcceptedNotStarted` (always false,
 deprecated), and `scanRunId`. After uploads, use the `workspaceRunId` from the
@@ -185,7 +178,7 @@ DELETE {ANYPOINT_BASE}/agent-scanner/api/v1/organizations/{organizationId}/scann
 Authorization: Bearer <token>
 ```
 
-Success is HTTP 200 (`PushWorkspaceUnstageResponse`).
+Success is HTTP 200.
 
 A partial workspace still calls this. A page cap, a dropped asset, or a failed
 upload after another upload succeeded sends `complete: false` and does not ask.
@@ -203,7 +196,7 @@ Content-Type: application/json
 ```
 
 Both `workspaceRunId` and `complete` are required; there are no defaults.
-Success is HTTP 202 (`PushCommitResponse`) with `scanRunId` equal to the
+Success is HTTP 202 with `scanRunId` equal to the
 committed `workspaceRunId`. After uploads, use the `workspaceRunId` from the
 202. For empty-inventory `--allow-empty`, `GET .../workspace` first.
 
@@ -230,11 +223,6 @@ turn a partial inventory into `complete: true`.
 were absent. A partial run still exits 2. A full success does not call
 `/commit` unless they answer yes or set `--commit` / `PUSH_COMMIT` to `yes` in any case.
 
-## Ownership boundary
+## After commit
 
-The generated script owns provider authentication, discovery, mapping, local
-artifact validation, ZIP construction, upload, and commit request.
-
-Agent Scanner owns ZIP validation, workspace/run persistence, reconciliation,
-review, Exchange versioning, and Project API publication. Do not duplicate or
-bypass those server-side stages.
+Use the returned scan run ID to review the scan in Anypoint. The script finishes after reporting the commit result.

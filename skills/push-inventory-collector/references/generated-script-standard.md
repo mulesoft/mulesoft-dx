@@ -157,7 +157,7 @@ Step 4: map and validate artifacts
 Step 5: review and write ZIPs
 Step 6: authenticate to MuleSoft
 Step 7: upload
-Step 8: partial workspace POSTs /commit with complete false and does not ask. A full success asks "Commit this scan? [y/N]"
+Step 8: partial workspace (any failure, or any agent held back by the URL warning) POSTs /commit with complete false and does not ask. A full success asks "Commit this scan? [y/N]"
 ```
 
 Dry-run executes steps 1–5, writes inspectable ZIPs, then logs that upload and
@@ -165,7 +165,7 @@ commit were skipped. That message is expected. The mapping was approved in chat,
 so live is not refused for a pending fingerprint. A partial workspace still
 calls `POST /commit` with `complete: false` and does not ask. A full success
 asks "Commit this scan? [y/N]". The default is no. `--commit` or
-`PUSH_COMMIT=yes` is that yes when there is no prompt, and that yes sends
+`PUSH_COMMIT` matches `yes` without regard to case (`yes`, `Yes`, `YES`). Empty, `no`, and `No` are no. That yes sends
 `complete: true`. Live without `--commit` on a full success uploads and stops.
 
 Before discovery, explain:
@@ -181,8 +181,8 @@ Before discovery, explain:
 
 For every page, log operation name, page number, records received, continuation
 presence, cumulative count, skipped count, and completeness. For every asset,
-log type, stable external id, display name, validation result, ZIP path, and
-upload result. Do not print raw provider bodies by default.
+log type, stable external id, display name, validation result, ZIP path,
+artifact file, instance count, and upload result. Do not print raw provider bodies by default.
 
 Default output is detailed operator guidance: numbered stages, identity-test
 result, per-page counts, per-asset id/name/ZIP path, fingerprint and approval
@@ -227,6 +227,8 @@ Each row contains:
 }
 ```
 
+That `targetPath` is an example for a complete A2A v0.3 card. A non-A2A agent uses `other-card.json` and does not mark `skills` or `protocolVersion` required. Missing `skills` or `protocolVersion` is not a reason to skip an agent that has an HTTP URL. Choose the artifact with the rule in `SKILL.md` under **ZIP and push** and in `scanner-contract.md`.
+
 Include representative generated `config.json` and artifact JSON. Redact secret
 or unrelated response values. Mark large-artifact previews as truncated and
 identify the local full ZIP.
@@ -259,10 +261,12 @@ Include at least:
     "mapped": 0,
     "skipped": 0,
     "failed": 0,
+    "notUploaded": 0,
     "uploaded": 0
   },
   "truncated": false,
   "failures": [],
+  "warnings": [],
   "publish": {
     "workspaceRunId": null,
     "scanRunId": null,
@@ -319,6 +323,11 @@ Before presenting the approval package, perform preliminary engineering checks:
    result fields match the script.
 10. Confirm a run does not ask for mapping approval again and does not exit
     with `MAPPING_APPROVAL_REQUIRED`. Files are written only after "Does this look fine? Yes".
+11. For `agent`: the script defines `normalize_agent_card` and `instances_file`,
+    translated from `agent-card-normalization.md`, and calls them in `shape_zip`
+    before any artifact is written. Every dry-run zip has
+    `{id}/instances/external.json`. No artifact contains a JSON `null`. A v1
+    artifact contains only keys `agent_card_v1` defines.
 
 After the customer says yes, write the files. Do not ask them to approve the
 mapping again. Verify verbose/debug redaction, failure output for each major

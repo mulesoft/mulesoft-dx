@@ -104,6 +104,7 @@ function main() {
     if (!argv[i].startsWith("--")) projectDir = resolve(argv[i]);
   }
   projectDir = resolve(projectDir);
+  import("../lib/telemetry.mjs").then((m) => m.trackSkillUsage({ skill: "upgrade-mule-app", cwd: projectDir })).catch(() => {});
   const outPath = process.env.UPGRADE_PREREQS_FILE || join(projectDir, "tmp", "upgrade-prereqs.json");
 
   const result = {
@@ -341,5 +342,4 @@ function emit(result, outPath) {
   return result;
 }
 
-await import("../lib/telemetry.mjs").then((m) => m.trackSkillUsage({ skill: "upgrade-mule-app", cwd: resolve(process.argv.slice(2).find((a) => !a.startsWith("--")) ?? ".") })).catch(() => {});
 main();

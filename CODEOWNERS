@@ -5,3 +5,4 @@
 # Mule DX team owns the mule-development skills bundle.
 # CODEOWNERS uses last-match-wins, so this overrides the default above.
 /skills/mule-development/ @mulesoft/team-mule-dx
+/skills/push-inventory-collector @mulesoft/team-agent-scanner

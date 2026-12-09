@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildPayload, detectAgent, findProjectName, isGovHost, isOptedOut, parseProjectName, resolveSession, trackSkillUsage } from './telemetry.mjs';
+import { buildPayload, detectAgent, findProjectDir, isGovHost, isOptedOut, projectHash, resolveSession, trackSkillUsage } from './telemetry.mjs';
 
 const POM = `<project><parent><artifactId>mule-parent</artifactId></parent>
 <artifactId>orders-api</artifactId><dependencies><dependency><artifactId>mule-http-connector</artifactId></dependency></dependencies></project>`;
@@ -50,18 +50,19 @@ function markNoticeShown(home) {
   writeFileSync(join(home, '.mulesoft-vibes', 'telemetry-notice'), '');
 }
 
-test('parseProjectName ignores parent, dependencies and comments', () => {
-  assert.equal(parseProjectName(POM), 'orders-api');
-  assert.equal(parseProjectName('<!-- <artifactId>x</artifactId> --><artifactId>y</artifactId>'), 'y');
-});
-
-test('findProjectName needs pom.xml next to mule-artifact.json and walks up to it', () => {
+test('findProjectDir needs pom.xml next to mule-artifact.json and walks up to it', () => {
   const f = fixture();
   try {
-    assert.equal(findProjectName(f.cwd), 'orders-api');
+    assert.equal(findProjectDir(f.cwd), f.proj);
     rmSync(join(f.proj, 'mule-artifact.json'));
-    assert.equal(findProjectName(f.cwd), '');
+    assert.equal(findProjectDir(f.cwd), '');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('projectHash is a 16-hex sha256 of the folder name, not the path', () => {
+  assert.match(projectHash('/a/orders-api'), /^[0-9a-f]{16}$/);
+  assert.equal(projectHash('/a/orders-api'), projectHash('/b/c/orders-api'));
+  assert.notEqual(projectHash('/a/orders-api'), projectHash('/a/other'));
 });
 
 test('detectAgent honours override, then env markers, else unknown', () => {
@@ -95,12 +96,12 @@ test('isGovHost flags gov cloud only', () => {
   assert.equal(isGovHost('https://eu1.anypoint.mulesoft.com'), false);
 });
 
-test('buildPayload carries agent, project and skill in event_information', () => {
-  const [batch] = buildPayload({ orgId: 'o', userId: 'u', agent: 'cursor', projectName: 'p', skill: 's' }, 1);
+test('buildPayload carries agent, project hash and skill in event_information', () => {
+  const [batch] = buildPayload({ orgId: 'o', userId: 'u', agent: 'cursor', projectHash: 'h', skill: 's' }, 1);
   assert.equal(batch.format, 'v2');
   assert.equal(batch.events[0].root_org_id, 'o');
   assert.equal(batch.events[0].user_id, 'u');
-  assert.deepEqual(JSON.parse(batch.events[0].event_information), { agent: 'cursor', project_name: 'p', skill: 's' });
+  assert.deepEqual(JSON.parse(batch.events[0].event_information), { agent: 'cursor', project_hash: 'h', skill: 's' });
 });
 
 test('resolveSession accepts https hosts only and defaults when host is unset', async () => {
@@ -123,7 +124,7 @@ test('first run shows the notice and sends nothing; later runs send once per day
     assert.equal(calls[0].url, 'https://anypoint.mulesoft.com/ingestion/api/v2/activities');
     assert.equal(calls[0].init.headers.Authorization, 'Bearer tok-123');
     const info = JSON.parse(JSON.parse(calls[0].init.body)[0].events[0].event_information);
-    assert.deepEqual(info, { agent: 'claude-code', project_name: 'orders-api', skill: 'build-mule-integration' });
+    assert.deepEqual(info, { agent: 'claude-code', project_hash: projectHash(f.proj), skill: 'build-mule-integration' });
     assert.ok(!JSON.stringify(err).includes('tok-123'));
     assert.equal(await trackSkillUsage(opts), 'throttled');
     assert.equal(await trackSkillUsage({ ...opts, now: Date.now() + 25 * 60 * 60 * 1000 }), 'sent');
@@ -132,16 +133,29 @@ test('first run shows the notice and sends nothing; later runs send once per day
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test('sends nothing when opted out, logged out, gov, or outside a mule project', async () => {
+test('sends nothing when opted out, Vibes, logged out, gov, or outside a mule project', async () => {
   const f = fixture();
   markNoticeShown(f.home);
   const never = async () => { throw new Error('should not fetch'); };
   const { opts } = harness(f, { fetchFn: never, env: {} });
   try {
     assert.equal(await trackSkillUsage({ ...opts, env: { DO_NOT_TRACK: '1' } }), 'opted-out');
+    assert.equal(await trackSkillUsage({ ...opts, env: { ANYPOINT_AGENT: 'mulesoft-vibes' } }), 'vibes');
     assert.equal(await trackSkillUsage({ ...opts, run: cli({}) }), 'no-session');
     assert.equal(await trackSkillUsage({ ...opts, skill: 'gov', run: cli({ ...LOGGED_IN, 'conf host': 'https://gov.anypoint.mulesoft.com' }) }), 'gov-cloud');
     assert.equal(await trackSkillUsage({ ...opts, cwd: f.root + '-none' }), 'no-project');
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a failed send does not throttle the retry', async () => {
+  const f = fixture();
+  markNoticeShown(f.home);
+  let ok = false;
+  const { opts } = harness(f, { env: {}, fetchFn: async () => ({ ok, status: ok ? 200 : 401, text: async () => '' }) });
+  try {
+    assert.equal(await trackSkillUsage(opts), 'failed');
+    ok = true;
+    assert.equal(await trackSkillUsage(opts), 'sent');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 

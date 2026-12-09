@@ -87,7 +87,7 @@ List available domains and match the user intent:
 anypoint-cli-v4 governance:ruleset:domains
 ```
 
-**Critical rule:** A single ruleset must target only ONE specKind. Never combine targets of different specKinds (for example `api-spec`, `mcp` and `a2a`) in the same ruleset. Domains without a specKind mix freely.
+**Critical rule:** A single ruleset must target only ONE specKind. Never combine targets of different specKinds (for example `api-spec`, `mcp` and `agents`) in the same ruleset. Domains without a specKind mix freely.
 
 Use the domain name returned by `domains`, not a vocabulary prefix. For example, `api-spec` is the domain for `apiContract.Operation`; `apiContract` is a class prefix and is not valid for `classes --domain`.
 
@@ -255,7 +255,7 @@ Do not reword the label (a paraphrase such as "passes authoring validation" does
 - ALWAYS start with `#%Validation Profile 1.0` on line 1.
 - ALWAYS assign every validation to a severity level (violation, warning, or info).
 - NEVER use an alias in YAML; use canonical targetClass and property path.
-- NEVER combine targets of different specKinds (for example `api-spec`, `mcp` and `a2a`) in the same ruleset.
+- NEVER combine targets of different specKinds (for example `api-spec`, `mcp` and `agents`) in the same ruleset.
 - NEVER guess property names; run `governance:ruleset:properties <class>` (sole exception: the `core.description` / `core.name` note in Step 3).
 - NEVER guess constraint compatibility; run `governance:ruleset:constraints --type <type>`.
 - ALWAYS validate with `governance:ruleset:validate-authoring` after every write or modification.

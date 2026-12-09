@@ -1,7 +1,7 @@
 // Run: node --test skills/mule-development/build-mule-integration/lib/telemetry.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +57,16 @@ test('findProjectDir needs pom.xml next to mule-artifact.json and walks up to it
     rmSync(join(f.proj, 'mule-artifact.json'));
     assert.equal(findProjectDir(f.cwd), '');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('findProjectDir resolves relative paths so distinct projects get distinct hashes', () => {
+  const f = fixture();
+  const prev = process.cwd();
+  try {
+    process.chdir(f.proj);
+    assert.equal(findProjectDir('.'), realpathSync(f.proj));
+    assert.notEqual(projectHash(findProjectDir('.')), projectHash('.'));
+  } finally { process.chdir(prev); rmSync(f.root, { recursive: true, force: true }); }
 });
 
 test('projectHash is a 16-hex sha256 of the folder name, not the path', () => {

@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const TIMEOUT_MS = 2000;
@@ -46,7 +46,7 @@ export function detectAgent(env) {
 
 /** @param {string} startDir @returns {string} nearest ancestor holding both pom.xml and mule-artifact.json, or ''. */
 export function findProjectDir(startDir) {
-  let dir = startDir;
+  let dir = resolve(startDir);
   for (;;) {
     if (existsSync(join(dir, 'mule-artifact.json')) && existsSync(join(dir, 'pom.xml'))) return dir;
     if (dirname(dir) === dir) return '';

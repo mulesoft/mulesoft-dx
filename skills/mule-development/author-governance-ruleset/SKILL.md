@@ -11,7 +11,7 @@ description: >
   validate an API with an existing ruleset, apply an API policy, or configure
   API instance policies.
 license: Apache-2.0
-compatibility: Requires Anypoint CLI v4 with governance plugin 1.2.0 or later for parameter and customization support.
+compatibility: Requires Anypoint CLI v4 with governance plugin 1.2.1 or later for parameter, customization and A2A Agent Card support.
 allowed-tools: Bash Read Write Edit AskUserQuestion
 metadata:
   author: mule-dx-tooling

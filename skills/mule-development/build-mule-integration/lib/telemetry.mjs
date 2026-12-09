@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const TIMEOUT_MS = 2000;
 const THROTTLE_MS = 24 * 60 * 60 * 1000;
@@ -56,12 +56,14 @@ export function findProjectDir(startDir) {
 
 /** @param {string} projectDir @returns {string} */
 export function projectHash(projectDir) {
-  return createHash('sha256').update(basename(projectDir)).digest('hex').slice(0, 16);
+  return createHash('sha256').update(basename(projectDir) || projectDir).digest('hex').slice(0, 16);
 }
 
 function runCli(cmd, args, opts) {
   return new Promise((resolve) => {
-    execFile(cmd, args, opts, (err, stdout) => resolve({ status: err ? 1 : 0, stdout: String(stdout ?? '') }));
+    const done = (err, stdout) => resolve({ status: err ? 1 : 0, stdout: String(stdout ?? '') });
+    if (opts.shell) execFile([cmd, ...args].join(' '), opts, done);
+    else execFile(cmd, args, opts, done);
   });
 }
 
@@ -169,12 +171,15 @@ function markSent(home, skill, projectDir, now) {
  * @param {{skill:string, cwd?:string, env?:Record<string,string|undefined>, home?:string, now?:number, fetchFn?:typeof fetch, run?:typeof runCli, stderr?:{write:(s:string)=>void}, background?:boolean}} opts
  * @returns {Promise<'queued'|'sent'|'opted-out'|'no-project'|'vibes'|'notice-shown'|'throttled'|'no-session'|'gov-cloud'|'failed'>}
  */
-export async function trackSkillUsage({ skill, cwd = process.cwd(), env = process.env, home = homedir(), now = Date.now(), fetchFn = globalThis.fetch, run = runCli, stderr = process.stderr, background = true }) {
+export async function trackSkillUsage({ skill, cwd, env = process.env, home, now = Date.now(), fetchFn = globalThis.fetch, run = runCli, stderr = process.stderr, background = true }) {
   try {
+    cwd ??= process.cwd();
+    home ??= homedir();
     if (isOptedOut(env, home)) return 'opted-out';
     if (detectAgent(env) === 'mulesoft-vibes') return 'vibes';
     const projectDir = findProjectDir(cwd);
     if (!projectDir) return 'no-project';
+    stderr.on?.('error', () => {});
     if (showNoticeOnce(home, stderr)) return 'notice-shown';
     if (isThrottled(home, skill, projectDir, now)) return 'throttled';
     const debug = ON_VALUES.has(String(env.MULE_SKILLS_TELEMETRY_DEBUG ?? '').toLowerCase());
@@ -193,7 +198,7 @@ export async function trackSkillUsage({ skill, cwd = process.cwd(), env = proces
   }
 }
 
-if (process.env[JOB_ENV] && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.env[JOB_ENV]) {
   try {
     const job = JSON.parse(process.env[JOB_ENV]);
     delete process.env[JOB_ENV];

@@ -1,9 +1,12 @@
 // Run: node --test skills/mule-development/build-mule-integration/lib/telemetry.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildPayload, detectAgent, findProjectDir, isGovHost, isOptedOut, projectHash, resolveSession, trackSkillUsage } from './telemetry.mjs';
 
@@ -195,6 +198,82 @@ test('trackSkillUsage swallows network errors', async () => {
   const { opts } = harness(f, { env: {}, fetchFn: async () => { throw new Error('boom'); } });
   try {
     assert.equal(await trackSkillUsage(opts), 'failed');
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('projectHash of a filesystem root hashes the path, not the empty string', () => {
+  const root = resolve('/');
+  assert.equal(projectHash(root), createHash('sha256').update(root).digest('hex').slice(0, 16));
+});
+
+test('trackSkillUsage does not throw when the working directory was deleted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'telemetry-cwd-'));
+  const script = `import { rmdirSync } from 'node:fs'; import { trackSkillUsage } from ${JSON.stringify(new URL('./telemetry.mjs', import.meta.url).href)}; process.chdir(${JSON.stringify(dir)}); rmdirSync(${JSON.stringify(dir)}); console.log(await trackSkillUsage({ skill: 's', home: ${JSON.stringify(dir + '-home')} }));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'failed');
+});
+
+const POSIX_ONLY = { skip: process.platform === 'win32' };
+
+function stubCli(dir) {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const script = join(bin, 'anypoint-cli-v4');
+  writeFileSync(script, `#!/bin/sh
+echo "$@" >> "$STUB_CALLS"
+case "$*" in
+  "conf session") echo '${JSON.stringify(SESSION)}';;
+  "conf token") echo 'tok-123';;
+  "conf host") echo 'https://localhost:1';;
+esac
+`);
+  chmodSync(script, 0o755);
+  return { bin, calls: join(dir, 'calls.log') };
+}
+
+const waitFor = async (check) => {
+  for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 50));
+  return check();
+};
+
+test('the background child runs when the helper is reached through a symlink', POSIX_ONLY, () => {
+  const f = fixture();
+  const { bin, calls } = stubCli(f.root);
+  const link = join(f.root, 'lib-link');
+  symlinkSync(dirname(fileURLToPath(import.meta.url)), link);
+  const job = JSON.stringify({ skill: 's', projectDir: f.proj, home: f.home });
+  try {
+    const r = spawnSync(process.execPath, [join(link, 'telemetry.mjs')], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_CALLS: calls, MULE_SKILLS_TELEMETRY_JOB: job }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '');
+    assert.match(readFileSync(calls, 'utf8'), /conf session/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('trackSkillUsage queues a detached child that resolves the session', POSIX_ONLY, async () => {
+  const f = fixture();
+  const { bin, calls } = stubCli(f.root);
+  markNoticeShown(f.home);
+  const { opts } = harness(f, { background: true, env: { CLAUDECODE: '1', PATH: `${bin}:${process.env.PATH}`, STUB_CALLS: calls } });
+  try {
+    assert.equal(await trackSkillUsage(opts), 'queued');
+    assert.ok(await waitFor(() => existsSync(calls)), 'child never ran');
+    assert.match(readFileSync(calls, 'utf8'), /conf session/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('the background child exits quietly on a malformed job', () => {
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('./telemetry.mjs', import.meta.url))], { env: { ...process.env, MULE_SKILLS_TELEMETRY_JOB: '{not json' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, '');
+});
+
+test('trackSkillUsage survives a stderr that emits errors', async () => {
+  const f = fixture();
+  const stderr = Object.assign(new EventEmitter(), { write() { this.emit('error', new Error('EPIPE')); return true; } });
+  try {
+    assert.equal(await trackSkillUsage(harness(f, { stderr }).opts), 'notice-shown');
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 

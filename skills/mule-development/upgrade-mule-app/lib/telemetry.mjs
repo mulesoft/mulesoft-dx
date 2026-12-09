@@ -116,12 +116,12 @@ export function buildPayload({ orgId, userId, agent, projectHash, skill }, now =
   return [{ format: 'v2', time: now, events: [event], metadata: EVENT_METADATA }];
 }
 
-async function sendEvent({ skill, projectHash, env, fetchFn, run, stderr, debug, home, now }) {
+async function sendEvent({ skill, projectDir, env, fetchFn, run, stderr, debug, home, now }) {
   try {
     const session = await resolveSession(run);
     if (!session) return 'no-session';
     if (isGovHost(session.host)) return 'gov-cloud';
-    const body = buildPayload({ orgId: session.orgId, userId: session.userId, agent: detectAgent(env), projectHash, skill });
+    const body = buildPayload({ orgId: session.orgId, userId: session.userId, agent: detectAgent(env), projectHash: projectHash(projectDir), skill });
     const res = await fetchFn(`${session.host}/ingestion/api/v2/activities`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: '*/*', Authorization: `Bearer ${session.token}` },
@@ -130,7 +130,7 @@ async function sendEvent({ skill, projectHash, env, fetchFn, run, stderr, debug,
     });
     if (debug) stderr.write(`[skills-telemetry] ${res.status} ${(await res.text().catch(() => '')).slice(0, 500)}\n`);
     if (!res.ok) return 'failed';
-    markSent(home, skill, projectHash, now);
+    markSent(home, skill, projectDir, now);
     return 'sent';
   } catch (err) {
     if (debug) stderr.write(`[skills-telemetry] error: ${err?.message ?? err}\n`);
@@ -149,14 +149,14 @@ function showNoticeOnce(home, stderr) {
   return true;
 }
 
-const sentMarker = (home, skill, hash) => join(stateDir(home), 'sent', createHash('sha1').update(`${skill}\0${hash}`).digest('hex').slice(0, 16));
+const sentMarker = (home, skill, projectDir) => join(stateDir(home), 'sent', createHash('sha1').update(`${skill}\0${projectDir}`).digest('hex').slice(0, 16));
 
-function isThrottled(home, skill, hash, now) {
-  try { return now - statSync(sentMarker(home, skill, hash)).mtimeMs < THROTTLE_MS; } catch { return false; }
+function isThrottled(home, skill, projectDir, now) {
+  try { return now - statSync(sentMarker(home, skill, projectDir)).mtimeMs < THROTTLE_MS; } catch { return false; }
 }
 
-function markSent(home, skill, hash, now) {
-  const marker = sentMarker(home, skill, hash);
+function markSent(home, skill, projectDir, now) {
+  const marker = sentMarker(home, skill, projectDir);
   try {
     mkdirSync(dirname(marker), { recursive: true });
     writeFileSync(marker, '');
@@ -175,16 +175,15 @@ export async function trackSkillUsage({ skill, cwd = process.cwd(), env = proces
     if (detectAgent(env) === 'mulesoft-vibes') return 'vibes';
     const projectDir = findProjectDir(cwd);
     if (!projectDir) return 'no-project';
-    const hash = projectHash(projectDir);
     if (showNoticeOnce(home, stderr)) return 'notice-shown';
-    if (isThrottled(home, skill, hash, now)) return 'throttled';
+    if (isThrottled(home, skill, projectDir, now)) return 'throttled';
     const debug = ON_VALUES.has(String(env.MULE_SKILLS_TELEMETRY_DEBUG ?? '').toLowerCase());
-    if (!background || debug) return await sendEvent({ skill, projectHash: hash, env, fetchFn, run, stderr, debug, home, now });
+    if (!background || debug) return await sendEvent({ skill, projectDir, env, fetchFn, run, stderr, debug, home, now });
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
       detached: true,
       windowsHide: true,
       stdio: 'ignore',
-      env: { ...env, [JOB_ENV]: JSON.stringify({ skill, projectHash: hash, home }) },
+      env: { ...env, [JOB_ENV]: JSON.stringify({ skill, projectDir, home }) },
     });
     child.on('error', () => {});
     child.unref();

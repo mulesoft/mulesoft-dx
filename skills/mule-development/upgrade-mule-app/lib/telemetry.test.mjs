@@ -69,6 +69,26 @@ test('findProjectDir resolves relative paths so distinct projects get distinct h
   } finally { process.chdir(prev); rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test('trackSkillUsage with a relative cwd reports the project hash and throttles per project path', async () => {
+  const f = fixture();
+  markNoticeShown(f.home);
+  const other = join(f.root, 'other', 'proj');
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, 'pom.xml'), POM);
+  writeFileSync(join(other, 'mule-artifact.json'), '{}');
+  const { opts, calls } = harness(f);
+  const prev = process.cwd();
+  try {
+    process.chdir(f.proj);
+    assert.equal(await trackSkillUsage({ ...opts, cwd: '.' }), 'sent');
+    process.chdir(other);
+    assert.equal(await trackSkillUsage({ ...opts, cwd: '.' }), 'sent');
+    assert.equal(await trackSkillUsage({ ...opts, cwd: '.' }), 'throttled');
+    const hashes = calls.map((c) => JSON.parse(JSON.parse(c.init.body)[0].events[0].event_information).project_hash);
+    assert.deepEqual(hashes, [projectHash(f.proj), projectHash(other)]);
+  } finally { process.chdir(prev); rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test('projectHash is a 16-hex sha256 of the folder name, not the path', () => {
   assert.match(projectHash('/a/orders-api'), /^[0-9a-f]{16}$/);
   assert.equal(projectHash('/a/orders-api'), projectHash('/b/c/orders-api'));

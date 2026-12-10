@@ -135,7 +135,8 @@ passes it:
    `<packaging>mule-application</packaging>` to
    `<packaging>mule-application-versionless</packaging>` and raises the
    `mule-maven-plugin` version (inline or via its `${property}`) to one that
-   understands the versionless build path (`4.11.0-SNAPSHOT`). Both are required — a
+   understands the versionless build path (at least `4.11.0-SNAPSHOT`; a newer version
+   already in the pom is kept, never lowered, as ACB does). Both are required — a
    versionless `<packaging>` is unknown to a pre-versionless plugin and the build fails
    with `Unknown packaging: mule-application-versionless`. This is why a core-only app
    still has its pom rewritten even though no connector deps are commented out.
@@ -217,7 +218,7 @@ not, tell the user this is not a Mule application root and stop.
 
 Before planning any change, run the read-only switch validator from the sibling
 `validate-versionless-switch` skill. It is the same seven-axis check the Anypoint
-Code Builder "Upgrade to Versionless" wizard runs, and it never edits the app. The
+Code Builder "Switch to Versionless" view runs, and it never edits the app. The
 validator reports and gates on the **full** seven-axis set by default (see the scope
 note below for why):
 
@@ -225,7 +226,7 @@ note below for why):
 <validate-skill-dir>/scripts/validate.sh <projectDir> --out /tmp/<app>-switch-gate.json
 ```
 
-`<validate-skill-dir>` is the sibling skill folder (…/mule-versionless/`validate-versionless-switch`).
+`<validate-skill-dir>` is the sibling skill folder (…/mule-development/`validate-versionless-switch`).
 Branch on the **exit code** — do not parse the text:
 
 | Exit | Meaning | Action |
@@ -235,7 +236,7 @@ Branch on the **exit code** — do not parse the text:
 | `1` | FAIL-CLOSED — validator could not run (malformed app XML, bad capability data, no JDK 17+, the jar could not be downloaded) | **STOP.** Report that switchability could not be verified; do not switch. |
 | `2` | usage error (bad project dir) | Fix the path and re-run. |
 
-**Why gate on all seven axes, not the wizard's three.** The ACB wizard gates on
+**Why gate on all seven axes, not ACB's three.** The ACB Switch to Versionless view gates on
 `dataweave` + `flow` + `connector` only, treating `config`/`security`/`state`/`project`
 as *advisory* — because online it has platform fallbacks (RDS, the mesh/gateway that
 terminates TLS and runs policies). **This skill switches offline**, with no such
@@ -254,7 +255,7 @@ builder:
 
 The validator reports all seven axes by default, so a plain run blocks an app that
 would compile-fail or deploy broken. This is deliberately **stricter than the ACB
-wizard**.
+Switch to Versionless view**.
 
 **`.properties` config files do not block.** The versionless runtime loads both `.yaml`
 and `.properties` (full Java-properties parity, mule-versionless PR #124), so a
@@ -299,10 +300,11 @@ Read the JSON report:
 - **`declaredButUnused[]`** — mule-plugin deps whose namespace is not used in `src/main/mule`; excluded from the manifest. Child-pom ones are commented out of the pom; parent-pom ones are left in place (parent POMs are not edited).
 - **`manifestExcluded[]`** — runtime-provided modules (e.g. `mule-apikit-module`) that are commented out of the pom but intentionally **not** written to the manifest.
 - **`skipped[]`** — test-scoped mule-plugins that are intentionally excluded.
-- **`xmlPrefixes[]`** — the connector namespaces actually used in the app's Mule XML (the "used in code" set).
+- **`xmlPrefixes[]`** — the connector namespaces actually used in the app's Mule XML (the "used in code" set): each declared `xmlns:` prefix plus the schema name in its namespace URI, so a connector bound to a custom prefix is still found.
+- **`domainNamespaces[]`** — present only when the pom depends on a `mule-domain`: the namespaces used in code that no connector in this pom or manifest accounts for. The domain's pom likely declares them; add each to the manifest by hand (ACB does this from the domain's extension models).
 - **`pomEdits[]`** — the dependency blocks that will be commented out in the pom.
 - **`pomVersionlessChanges[]`** — the packaging + mule-maven-plugin version edits that will be applied to the pom (empty if already versionless).
-- **`warnings[]`** — unresolved versions, parent-declared connectors, unused deps, a parent pom outside the project root (under `--stage`), or a packaging/plugin edit that must be done manually (e.g. the plugin version lives in a parent pom).
+- **`warnings[]`** — unresolved versions, parent-declared connectors, unused deps, namespaces a domain may supply, a parent pom outside the project root (under `--stage`), or a packaging/plugin edit that must be done manually (e.g. the plugin version lives in a parent pom).
 
 Review **`declaredButUnused[]`**: an entry there is either genuinely unused (correctly
 dropped) or a connector whose real XML prefix differs from what was derived from its
@@ -343,7 +345,7 @@ Confirm the result against the tree the switch wrote. In the default mode that i
 - Read `<outDir>/pom.xml` and confirm: each migrated connector block is wrapped in
   `<!-- [versionless] moved to project-manifest.json ... -->`, `<packaging>` is
   `mule-application-versionless`, and the `mule-maven-plugin` version is
-  `4.11.0-SNAPSHOT`.
+  `4.11.0-SNAPSHOT` or newer.
 - Under `--stage`, also confirm the **source** `pom.xml` is unchanged and no
   `project-manifest.json` was written to the source root.
 - Re-run the script; the `pom.xml` and `project-manifest.json` come out byte-identical

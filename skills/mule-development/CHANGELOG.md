@@ -4,6 +4,16 @@ All notable changes to `@salesforce/mulesoft-vibes-skills` are documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] - 2026-12-10
+
+### Added
+
+- **`validate-versionless-switch`** — moved from `skills/mule-versionless/` so it ships in this package. Read-only check that runs the versionless switch validator on a classic Mule 4 app (or a packaged `*-mule-application.jar`) and reports whether it can switch to versionless. When Nexus is not reachable and nothing is cached, it now falls back to the validator jar bundled with an installed Anypoint Code Builder Integration extension. It no longer deletes other jars in the shared `~/.cache/mule-versionless/` cache unless they are more than a day old, since ACB runs its bundled copy from there.
+- **`switch-classic-mule-to-versionless`** — moved from `skills/mule-versionless/` so it ships in this package. Switches a classic Mule app to versionless (`project-manifest.json` + versionless `pom.xml`), gated on the validator. Aligned with the ACB Switch to Versionless view:
+  - the `mule-maven-plugin` version is only raised to `4.11.0-SNAPSHOT`, never lowered from a newer version;
+  - a connector is recognised by the schema name in its namespace URI as well as its `xmlns:` prefix, and the artifactId aliases now cover `amazon-s3`, `amazon-sqs` and `mongodb`;
+  - a domain-based app gets `domainNamespaces[]` and a warning naming the used namespaces that no connector in the pom or manifest accounts for.
+
 ## [1.9.0] - 2026-08-27
 
 ### Added

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints a validator report for humans, laid out like the ACB "Upgrade to Versionless" view.
+# Prints a validator report for humans, laid out like the ACB "Switch to Versionless" view.
 #   show-report.sh <report.json>
 set -euo pipefail
 

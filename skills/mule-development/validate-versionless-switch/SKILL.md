@@ -80,7 +80,7 @@ different on versionless. Flipped flags do not block.
 | Profile | Categories that gate | Use |
 | --- | --- | --- |
 | `strict` (default) | all | offline switch |
-| `acb` | `dataweave`, `flow`, `connector` | the same gate as the ACB "Upgrade to Versionless" wizard |
+| `acb` | `dataweave`, `flow`, `connector` | the same gate as the ACB "Switch to Versionless" view |
 
 The report holds the verdict of both profiles in `verdicts`. `blockerCount` and the
 exit code follow the selected profile.
@@ -96,9 +96,12 @@ it to the internal Nexus as
 `org.mule.tools.versionless:versionless-validator:0.0.1-SNAPSHOT`. On each run,
 `validate.sh` reads the snapshot metadata. When master published a new build, it
 downloads the jar (~12 MB), checks it against the `.sha256` file from Nexus, and keeps
-only that jar in `~/.cache/mule-versionless/` (or `$XDG_CACHE_HOME/mule-versionless/`).
-When Nexus is not reachable, it uses the cached jar and prints a warning. To use a
-different jar, set `VERSIONLESS_VALIDATOR_JAR`.
+it in `~/.cache/mule-versionless/` (or `$XDG_CACHE_HOME/mule-versionless/`). Anypoint
+Code Builder runs its bundled copy of the jar from the same cache, so `validate.sh` only
+removes other builds there that are more than a day old. When Nexus is not reachable, it
+uses the newest cached jar, else the jar bundled with an installed Anypoint Code Builder
+Integration extension, and prints a warning. To use a different jar, set
+`VERSIONLESS_VALIDATOR_JAR`.
 
 ## Workflow
 
@@ -174,7 +177,8 @@ switch-classic-mule-to-versionless.
 **`could not read` or `could not download`:** the internal Nexus needs
 credentials. Set `NEXUS_USERNAME` and `NEXUS_PASSWORD` (or add a `~/.netrc` entry for
 `nexus-proxy.repo.local.sfdc.net`), and check the VPN. Or set
-`VERSIONLESS_VALIDATOR_JAR` to a local jar.
+`VERSIONLESS_VALIDATOR_JAR` to a local jar. With Anypoint Code Builder installed,
+`validate.sh` falls back to the jar bundled with its Integration extension.
 
 **`does not match its .sha256`:** the download is damaged, or a master build was
 publishing at the same time. Run again.

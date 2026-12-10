@@ -32,8 +32,18 @@ fetch_jar() {
       echo "$jar"
       return 0
     fi
+    # Anypoint Code Builder bundles the same jar in its Integration extension.
+    jar="$(ls -t "$HOME"/.vscode/extensions/salesforce.mule-dx-mule-dev-component-*/mule-versionless-validator/versionless-validator-*.jar \
+      "$HOME"/.vscode-server/extensions/salesforce.mule-dx-mule-dev-component-*/mule-versionless-validator/versionless-validator-*.jar \
+      "$HOME"/.cursor/extensions/salesforce.mule-dx-mule-dev-component-*/mule-versionless-validator/versionless-validator-*.jar 2>/dev/null | head -1 || true)"
+    if [[ -n "$jar" ]]; then
+      echo "WARNING: Nexus is not reachable; using the jar bundled with Anypoint Code Builder: $jar" >&2
+      echo "$jar"
+      return 0
+    fi
     echo "ERROR: could not read $dir/maven-metadata.xml. On 401, set NEXUS_USERNAME and NEXUS_PASSWORD (or a" >&2
-    echo "       ~/.netrc entry); otherwise check the VPN. Or set VERSIONLESS_VALIDATOR_JAR to a local jar." >&2
+    echo "       ~/.netrc entry); otherwise check the VPN. Or install Anypoint Code Builder, which bundles the jar," >&2
+    echo "       or set VERSIONLESS_VALIDATOR_JAR to a local jar." >&2
     return 1
   fi
   value="${version%-SNAPSHOT}-$(sed -n 's:.*<timestamp>\(.*\)</timestamp>.*:\1:p' "$meta" | head -1)-$(sed -n 's:.*<buildNumber>\(.*\)</buildNumber>.*:\1:p' "$meta" | head -1)"
@@ -52,9 +62,9 @@ fetch_jar() {
     return 1
   fi
   mv -f "$part" "$jar"
-  for old in "$cache"/versionless-validator-*.jar; do
-    [[ "$old" == "$jar" ]] || rm -f "$old"
-  done
+  # Anypoint Code Builder copies its bundled jar into this cache and runs it from there, so
+  # only remove other builds older than a day, and never fail on a jar that is in use.
+  find "$cache" -maxdepth 1 -name 'versionless-validator-*.jar' ! -name "$(basename "$jar")" -mtime +0 -exec rm -f {} + 2>/dev/null || true
   echo "$jar"
 }
 

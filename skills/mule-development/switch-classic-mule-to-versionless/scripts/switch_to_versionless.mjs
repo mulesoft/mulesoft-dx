@@ -102,8 +102,12 @@ const CORE_NAMESPACES = new Set([
 // artifactId nickname -> real XML prefix, for the connectors whose namespace prefix
 // does not match the nickname derived from the artifactId. Extend as needed; the XML
 // cross-check below catches most cases even when a connector is not listed here.
+// Keep in step with NAME_ALIASES in ACB's MuleXmlNamespaces.java.
 const NAME_ALIASES = {
   objectstore: "os",
+  "amazon-s3": "s3",
+  "amazon-sqs": "sqs",
+  mongodb: "mongo",
 };
 
 // groupId:artifactId of mule-plugin dependencies that must be COMMENTED OUT of the
@@ -170,8 +174,8 @@ function listXmlFiles(dir) {
 // the "used in code" set that gates what may be migrated. Only src/main/mule is
 // scanned — that is where Mule 4 flows and global configs live; confirming a
 // connector from anywhere else could wrongly comment its dependency out of the pom.
-function collectXmlPrefixes(projectDir) {
-  const prefixes = new Set();
+function collectXmlNamespaces(projectDir) {
+  const namespaces = [];
   const files = listXmlFiles(join(projectDir, "src", "main", "mule"));
   const re = /xmlns:([\w.-]+)\s*=\s*"https?:\/\/www\.mulesoft\.org\/schema\/mule\/([\w./-]+?)"/g;
   for (const f of files) {
@@ -180,8 +184,21 @@ function collectXmlPrefixes(projectDir) {
     let m;
     while ((m = re.exec(text)) !== null) {
       const prefix = m[1];
-      if (!CORE_NAMESPACES.has(prefix)) prefixes.add(prefix);
+      const schemaName = m[2].split("/")[0];
+      if (!CORE_NAMESPACES.has(prefix) && !CORE_NAMESPACES.has(schemaName)) namespaces.push({ prefix, schemaName });
     }
+  }
+  return namespaces;
+}
+
+// Both the declared prefix and the schema name in the namespace URI count, so a
+// connector is still recognised when the app binds it to a custom prefix
+// (xmlns:myhttp=".../schema/mule/http").
+function collectXmlPrefixes(projectDir) {
+  const prefixes = new Set();
+  for (const { prefix, schemaName } of collectXmlNamespaces(projectDir)) {
+    prefixes.add(prefix);
+    prefixes.add(schemaName);
   }
   return prefixes;
 }
@@ -265,6 +282,30 @@ function commentOutDeps(raw, migratedKeys, excludedKeys = new Set(), unusedKeys 
 
 // Escape a string for safe use as a literal inside a RegExp (property names can
 // contain "." and other metacharacters).
+// Whether Maven version `a` is older than `b`, for the plain `major.minor.patch[-qualifier]`
+// shape mule-maven-plugin uses: numbers compare numerically, and a qualified version
+// (e.g. -SNAPSHOT) is older than the same release. A version that does not start with a
+// number counts as older, so the switch still sets a usable plugin. Mirrors ACB's
+// VersionlessPom, which raises the plugin to max(pinned, minimum) and never lowers it.
+function isOlderVersion(a, b) {
+  const parse = (v) => {
+    const m = String(v).trim().match(/^(\d+(?:\.\d+)*)(?:-(.+))?$/);
+    return m ? { nums: m[1].split(".").map(Number), qualifier: m[2] ? m[2].toLowerCase() : null } : null;
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (!pa) return true;
+  if (!pb) return false;
+  for (let i = 0; i < Math.max(pa.nums.length, pb.nums.length); i++) {
+    const d = (pa.nums[i] || 0) - (pb.nums[i] || 0);
+    if (d !== 0) return d < 0;
+  }
+  if (pa.qualifier === pb.qualifier) return false;
+  if (pa.qualifier === null) return false;
+  if (pb.qualifier === null) return true;
+  return pa.qualifier < pb.qualifier;
+}
+
 function escapeRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
 
 // Make the child pom's raw text declare a versionless app: flip <packaging> from
@@ -324,14 +365,14 @@ function applyVersionlessPomChanges(raw) {
     const propMatch = text.match(propRe);
     if (!propMatch) {
       warnings.push(`mule-maven-plugin version is \${${propName}} but that property is not defined in this pom (likely inherited from a parent). Set ${propName} to ${VERSIONLESS_PLUGIN_VERSION} where it is defined.`);
-    } else if (propMatch[2].trim() === VERSIONLESS_PLUGIN_VERSION) {
-      /* already correct — no-op */
+    } else if (!isOlderVersion(propMatch[2].trim(), VERSIONLESS_PLUGIN_VERSION)) {
+      /* already at or above the versionless minimum — never downgrade */
     } else {
       text = text.replace(propRe, `$1${VERSIONLESS_PLUGIN_VERSION}$3`);
       changes.push(`${propName}: ${propMatch[2].trim()} -> ${VERSIONLESS_PLUGIN_VERSION}`);
     }
-  } else if (verVal === VERSIONLESS_PLUGIN_VERSION) {
-    /* already correct — no-op */
+  } else if (!isOlderVersion(verVal, VERSIONLESS_PLUGIN_VERSION)) {
+    /* already at or above the versionless minimum — never downgrade */
   } else {
     // Inline version — replace it only within the plugin block.
     const newBlock = pluginBlock.replace(/(<version>\s*)([^<]*?)(\s*<\/version>)/, `$1${VERSIONLESS_PLUGIN_VERSION}$3`);
@@ -552,6 +593,29 @@ function main() {
     process.exit(1);
   }
   report.existingRetained = existing.names;
+
+  // A domain-based app gets some connectors from its domain's pom, which this script
+  // does not read. The versionless runtime only loads what the app's manifest lists, so
+  // name the namespaces used in code that no connector here accounts for. ACB adds these
+  // from the domain's extension models; offline, the user adds them by hand.
+  const domainDeps = children(child(childProject, "dependencies"), "dependency")
+    .filter((dep) => textOf(child(dep, "classifier")) === "mule-domain")
+    .map((dep) => `${textOf(child(dep, "groupId"))}:${textOf(child(dep, "artifactId"))}`);
+  if (domainDeps.length > 0) {
+    const covered = new Set(report.newlyAdded.map((c) => c.name));
+    for (const artifactId of existing.names) {
+      const nick = nickFor(artifactId);
+      covered.add(nick);
+      covered.add(NAME_ALIASES[nick] || nick);
+    }
+    const uncovered = [...new Set(collectXmlNamespaces(projectDir)
+      .filter(({ prefix, schemaName }) => !covered.has(prefix) && !covered.has(schemaName))
+      .map(({ schemaName }) => schemaName))].sort();
+    report.domainNamespaces = uncovered;
+    if (uncovered.length > 0) {
+      report.warnings.push(`The app uses domain ${domainDeps.join(", ")}. Namespaces used in src/main/mule with no connector in this pom or manifest: ${uncovered.join(", ")}. If the domain supplies them, add each as { "groupId": "${MANIFEST_CONNECTOR_GROUP_ID}", "artifactId": "<its-maven-artifactId>" } to ${MANIFEST_FILE_NAME}.`);
+    }
+  }
 
   // Ordered union, keyed on the Maven artifactId: existing artifactIds first (order
   // preserved), then this run's new ones not already present.

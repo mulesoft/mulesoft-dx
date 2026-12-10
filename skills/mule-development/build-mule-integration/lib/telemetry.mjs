@@ -11,7 +11,7 @@ const FETCH_TIMEOUT_MS = 5000;
 const THROTTLE_MS = 24 * 60 * 60 * 1000;
 const BACKOFF_MS = 60 * 60 * 1000;
 const DEFAULT_HOST = 'https://anypoint.mulesoft.com';
-const SUPPORTED_HOSTS = new Set([DEFAULT_HOST, 'https://eu1.anypoint.mulesoft.com']);
+const SUPPORTED_HOST = /^https:\/\/(anypoint|eu1\.anypoint|[a-z]{2}\d+\.platform)\.mulesoft\.com$/;
 const EVENT_METADATA = { metadata_id: 'mule_dx-acb_event', schema_id: 'b2c3d4e5-f6a7-8901-2345-67890abcdef0' };
 const EXTENSION_VERSION_FIELDS = Object.fromEntries(
   ['platform', 'api', 'integration', 'dependencies', 'apikit', 'munit', 'mule_runtime', 'dataweave'].map((n) => [`${n}_extension_version`, 'n/a']),
@@ -84,6 +84,9 @@ function httpsOrigin(value) {
   } catch { return null; }
 }
 
+/** @param {string} host @returns {boolean} */
+export const isSupportedHost = (host) => SUPPORTED_HOST.test(host);
+
 /** @param {typeof runCli} [run] @param {Record<string,string|undefined>} [env] @returns {Promise<{orgId:string, userId:string, token:string, host:string}|null>} */
 export async function resolveSession(run = runCli, env = process.env) {
   const envHost = (env.ANYPOINT_HOST ?? '').trim();
@@ -133,7 +136,7 @@ async function attemptSend({ skill, projectDir, env, fetchFn, run, stderr, debug
   try {
     const session = await resolveSession(run, env);
     if (!session) return 'no-session';
-    if (!SUPPORTED_HOSTS.has(session.host)) return 'unsupported-host';
+    if (!isSupportedHost(session.host)) return 'unsupported-host';
     const body = buildPayload({ orgId: session.orgId, userId: session.userId, agent: detectAgent(env), projectHash: projectHash(projectDir), skill });
     const res = await fetchFn(`${session.host}/ingestion/api/v2/activities`, {
       method: 'POST',

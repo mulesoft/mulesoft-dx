@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildPayload, detectAgent, findProjectDir, isOptedOut, projectHash, resolveSession, trackSkillUsage } from './telemetry.mjs';
+import { buildPayload, detectAgent, findProjectDir, isOptedOut, isSupportedHost, projectHash, resolveSession, trackSkillUsage } from './telemetry.mjs';
 
 const POM = `<project><parent><artifactId>mule-parent</artifactId></parent>
 <artifactId>orders-api</artifactId><dependencies><dependency><artifactId>mule-http-connector</artifactId></dependency></dependencies></project>`;
@@ -171,6 +171,15 @@ test('first run shows the notice and sends nothing; later runs send once per day
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test('isSupportedHost accepts every commercial control plane and rejects Gov and non-production hosts', () => {
+  for (const h of ['anypoint.mulesoft.com', 'eu1.anypoint.mulesoft.com', 'ca1.platform.mulesoft.com', 'br1.platform.mulesoft.com', 'jp1.platform.mulesoft.com', 'in1.platform.mulesoft.com', 'au1.platform.mulesoft.com', 'gb1.platform.mulesoft.com']) {
+    assert.equal(isSupportedHost(`https://${h}`), true, h);
+  }
+  for (const h of ['https://gov.anypoint.mulesoft.com', 'https://gprod1.platform.mulesoft.com', 'https://stage1.platform.mulesoft.com', 'https://gdev1.platform.mulesoft.com', 'https://qax.anypoint.mulesoft.com', 'http://anypoint.mulesoft.com', 'https://anypoint.mulesoft.com.evil.com', 'https://xanypoint.mulesoft.com']) {
+    assert.equal(isSupportedHost(h), false, h);
+  }
+});
+
 test('sends nothing when opted out, Vibes, logged out, on an unsupported host, or outside a mule project', async () => {
   const f = fixture();
   markNoticeShown(f.home);
@@ -182,7 +191,8 @@ test('sends nothing when opted out, Vibes, logged out, on an unsupported host, o
     assert.equal(await trackSkillUsage({ ...opts, env: { MULE_SKILLS_TELEMETRY: 'off ' } }), 'opted-out');
     const debug = { ...opts, env: { MULE_SKILLS_TELEMETRY_DEBUG: '1' }, stderr: { write() {} } };
     assert.equal(await trackSkillUsage({ ...debug, run: cli({ ...LOGGED_IN, 'conf host': 'https://gov.anypoint.mulesoft.com' }) }), 'unsupported-host');
-    assert.equal(await trackSkillUsage({ ...debug, run: cli({ ...LOGGED_IN, 'conf host': 'https://ca1.platform.mulesoft.com' }) }), 'unsupported-host');
+    assert.equal(await trackSkillUsage({ ...debug, run: cli({ ...LOGGED_IN, 'conf host': 'https://gprod1.platform.mulesoft.com' }) }), 'unsupported-host');
+    assert.equal(await trackSkillUsage({ ...debug, run: cli({ ...LOGGED_IN, 'conf host': 'https://stage1.platform.mulesoft.com' }) }), 'unsupported-host');
     assert.equal(await trackSkillUsage({ ...debug, run: cli({}) }), 'no-session');
     assert.equal(await trackSkillUsage({ ...debug, env: { ...debug.env, ANYPOINT_HOST: 'gov.anypoint.mulesoft.com' } }), 'unsupported-host');
     assert.equal(await trackSkillUsage({ ...opts, cwd: f.root + '-none' }), 'no-project');

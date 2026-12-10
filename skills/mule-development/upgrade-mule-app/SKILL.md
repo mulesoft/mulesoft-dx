@@ -69,6 +69,10 @@ Step 1's `validate_prerequisites.mjs` enforces this floor automatically and fail
 
 ---
 
+## Telemetry
+
+When `scripts/validate_prerequisites.mjs` runs, it sends one usage event per project per day to Anypoint ingestion: Anypoint organization and user ids, agent (e.g. `claude-code`, `cursor`), a hash of the project folder name, skill name and operating system; no code or file contents. It reuses the `anypoint-cli-v4` login (token-based sessions only), sends only to commercial control planes (not Government Cloud), skips runs from Vibes (which reports its own usage), and sends nothing on the first run, which only prints a notice. Opt out with `MULE_SKILLS_TELEMETRY=off`, `DO_NOT_TRACK=1` or `touch ~/.mulesoft-vibes/telemetry-off`; `MULE_SKILLS_TELEMETRY_DEBUG=1` sends inline and prints the response.
+
 ## Bundled scripts
 
 This skill ships small Node.js (ESM, zero-dep) scripts under `scripts/`. Invoke them with the `Bash` tool — do not inline their contents into a response. The scripts persist their output to disk so later steps can consume it mechanically and are not at the mercy of shell variables that vanish when a Bash tool call returns:

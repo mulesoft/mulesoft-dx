@@ -32,6 +32,7 @@ import { suggestForMiss } from '../lib/nearest.mjs';
 
 // Default the project directory to `.` when the argument is unset or empty.
 const PROJECT_DIR = argv[2] || '.';
+await import('../lib/telemetry.mjs').then((m) => m.trackSkillUsage({ skill: 'build-mule-integration', cwd: PROJECT_DIR })).catch(() => {});
 // String concat (not path.join) so a leading `./` is preserved in the paths.
 const POM_FILE = `${PROJECT_DIR}/pom.xml`;
 const FLOW_DIR = `${PROJECT_DIR}/src/main/mule`;

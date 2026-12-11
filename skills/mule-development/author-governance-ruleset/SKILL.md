@@ -11,7 +11,7 @@ description: >
   validate an API with an existing ruleset, apply an API policy, or configure
   API instance policies.
 license: Apache-2.0
-compatibility: Requires Anypoint CLI v4 with governance plugin 1.2.0 or later for parameter and customization support.
+compatibility: Requires Anypoint CLI v4 with governance plugin 1.2.2 or later for parameter, customization and A2A Agent Card support.
 allowed-tools: Bash Read Write Edit AskUserQuestion
 metadata:
   author: mule-dx-tooling
@@ -64,7 +64,7 @@ When the user supplies an explicit governance CLI path, use that executable for 
 
 Parse the user request. Identify:
 
-- **What class/node** is targeted (e.g., Operation, WebAPI, APIInstance, MCPServer).
+- **What class/node** is targeted (e.g., Operation, WebAPI, APIInstance, MCPServer, A2AAgentCard).
 - **What property** is constrained (e.g., description, version, policies).
 - **What condition** must hold (e.g., must exist, match a pattern, or have at least one).
 - **What severity** applies and whether a threshold or pattern should be configurable.
@@ -87,7 +87,7 @@ List available domains and match the user intent:
 anypoint-cli-v4 governance:ruleset:domains
 ```
 
-**Critical rule:** A single ruleset must target only ONE specKind. Never combine `api-spec` and `mcp` targets in the same ruleset. Domains without a specKind mix freely.
+**Critical rule:** A single ruleset must target only ONE specKind. Never combine targets of different specKinds (for example `api-spec`, `mcp` and `agents`) in the same ruleset. Domains without a specKind mix freely.
 
 Use the domain name returned by `domains`, not a vocabulary prefix. For example, `api-spec` is the domain for `apiContract.Operation`; `apiContract` is a class prefix and is not valid for `classes --domain`.
 
@@ -153,6 +153,7 @@ Default prefixes must not be redeclared. Declare only non-default prefixes that 
 - `api: http://anypoint.com/vocabs/api#`
 - `catalog: http://anypoint.com/vocabs/digital-repository#`
 - `mcp: http://anypoint.com/vocabs/mcp#`
+- `agents: http://anypoint.com/vocabs/agents#` (A2A Agent Card: `agents.A2AAgentCard`)
 - `apiExt: http://a.ml/vocabularies/api-extension#`
 
 ### Optional: Add a Parameter
@@ -231,7 +232,7 @@ anypoint-cli-v4 governance:api:validate <project> \
   --customization customization.json
 ```
 
-`<project>` must be a project directory or ZIP with an `exchange.json` at its top level. For a local OpenAPI fixture, include at least `main`, `classifier`, `groupId`, `assetId`, `version`, and `descriptorVersion`; use the classifier discovered for the fixture format. Quote every shell path and pass untrusted filenames only as arguments, never by concatenating them into shell code.
+`<project>` must be a project directory or ZIP with an `exchange.json` at its top level. For a local OpenAPI fixture, include at least `main`, `classifier`, `groupId`, `assetId`, `version`, and `descriptorVersion`; use the classifier discovered for the fixture format (an A2A Agent Card v1 uses `a2a-v1-card`; it needs plugin 1.2.2 or later so APB emits the `agents#` names). Quote every shell path and pass untrusted filenames only as arguments, never by concatenating them into shell code.
 
 When several rulesets are selected, test each matching rule and parameter, including shared names. If only one should change, use distinct rule or parameter names or validate the rulesets separately; selection coordinates do not scope overrides. Unknown runtime entries produce nonfatal diagnostics rather than authoring-style rejection. Run every validation in a fresh CLI process; do not infer success from the process exit code alone (`api:validate` exits 0 even when `Conforms: false`). If the conforming fixture fails, the property path is wrong (authoring validation cannot catch this): fix the path, then rerun the conforming and violating fixtures once each before touching constraints, values, or customizations.
 
@@ -254,7 +255,7 @@ Do not reword the label (a paraphrase such as "passes authoring validation" does
 - ALWAYS start with `#%Validation Profile 1.0` on line 1.
 - ALWAYS assign every validation to a severity level (violation, warning, or info).
 - NEVER use an alias in YAML; use canonical targetClass and property path.
-- NEVER combine `api-spec` and `mcp` targets in the same ruleset.
+- NEVER combine targets of different specKinds (for example `api-spec`, `mcp` and `agents`) in the same ruleset.
 - NEVER guess property names; run `governance:ruleset:properties <class>` (sole exception: the `core.description` / `core.name` note in Step 3).
 - NEVER guess constraint compatibility; run `governance:ruleset:constraints --type <type>`.
 - ALWAYS validate with `governance:ruleset:validate-authoring` after every write or modification.

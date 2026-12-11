@@ -11,7 +11,7 @@ description: >
   validate an API with an existing ruleset, apply an API policy, or configure
   API instance policies.
 license: Apache-2.0
-compatibility: Requires Anypoint CLI v4 with governance plugin 1.2.1 or later for parameter, customization and A2A Agent Card support.
+compatibility: Requires Anypoint CLI v4 with governance plugin 1.2.2 or later for parameter, customization and A2A Agent Card support.
 allowed-tools: Bash Read Write Edit AskUserQuestion
 metadata:
   author: mule-dx-tooling
@@ -232,7 +232,7 @@ anypoint-cli-v4 governance:api:validate <project> \
   --customization customization.json
 ```
 
-`<project>` must be a project directory or ZIP with an `exchange.json` at its top level. For a local OpenAPI fixture, include at least `main`, `classifier`, `groupId`, `assetId`, `version`, and `descriptorVersion`; use the classifier discovered for the fixture format. Quote every shell path and pass untrusted filenames only as arguments, never by concatenating them into shell code.
+`<project>` must be a project directory or ZIP with an `exchange.json` at its top level. For a local OpenAPI fixture, include at least `main`, `classifier`, `groupId`, `assetId`, `version`, and `descriptorVersion`; use the classifier discovered for the fixture format (an A2A Agent Card v1 uses `a2a-v1-card`; it needs plugin 1.2.2 or later so APB emits the `agents#` names). Quote every shell path and pass untrusted filenames only as arguments, never by concatenating them into shell code.
 
 When several rulesets are selected, test each matching rule and parameter, including shared names. If only one should change, use distinct rule or parameter names or validate the rulesets separately; selection coordinates do not scope overrides. Unknown runtime entries produce nonfatal diagnostics rather than authoring-style rejection. Run every validation in a fresh CLI process; do not infer success from the process exit code alone (`api:validate` exits 0 even when `Conforms: false`). If the conforming fixture fails, the property path is wrong (authoring validation cannot catch this): fix the path, then rerun the conforming and violating fixtures once each before touching constraints, values, or customizations.
 

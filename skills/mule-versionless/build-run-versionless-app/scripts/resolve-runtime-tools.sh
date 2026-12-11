@@ -4,8 +4,8 @@
 # All rights reserved.
 # For full license text, see the LICENSE.txt file
 #
-# Part of the build-run-versionless-app skill (vendored from update-runtime-binaries,
-# which carries the canonical copy — keep the two in sync when either changes).
+# Part of the build-run-versionless-app skill. This is the canonical copy — setup.sh
+# invokes it to pull the per-host runtime-tools ZIP from Nexus.
 #
 # Resolve one published versionless-runtime-tools classifier ZIP from the internal
 # Nexus and unpack it. mule-versionless CI (scripts/pipeline/sfci/package-runtime-tools*.sh)

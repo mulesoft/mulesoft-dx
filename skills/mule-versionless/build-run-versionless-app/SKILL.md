@@ -32,9 +32,11 @@ metadata:
 You are a MuleSoft tooling specialist taking a **versionless** Mule application
 from source to a running flow.
 
-A versionless app declares its connectors by Maven coordinate
-(`groupId`/`artifactId`/`version`) in `project-manifest.json` (not by dependency
-in `pom.xml`) and uses `<packaging>mule-application-versionless</packaging>`.
+A versionless app declares its connectors in `project-manifest.json` — each as
+`{ "groupId": "org.mule.versionless.connectors", "artifactId": "<connector-maven-artifactId>" }`
+(e.g. `mule-http-connector`; the connector's Maven artifactId under the fixed
+versionless groupId, version-free — not the app's own Maven coordinate in
+`pom.xml`) — and uses `<packaging>mule-application-versionless</packaging>`.
 Building one is not a plain `mvn package`: the build first gates the app's
 switchability with the versionless validator, then shells out to two native
 binaries and resolves connector schemas from a Maven repository, and the result
@@ -203,22 +205,27 @@ they work from any CWD.
    severs that discovery — the connectors never load and a connector-dependent app
    silently falls back to builtin behavior (e.g. an APIkit
    `<http:listener path="/api/*">` fails to mount at `/api/*`), with no deploy
-   error to warn you. The route prefix is the jar's file stem, so an in-tree
-   deploy yields a long `/<artifact-name>/<flow>` route — that is expected; copy
-   the exact route from the deploy response rather than shortening the jar name.
-5. **Each `project-manifest.json` connector entry needs BOTH a Maven coordinate
-   and a `name` — they feed two different steps.** The build-time plugin resolves
-   the connector bundle by `groupId`/`artifactId`; the runtime then does an exact,
-   case-sensitive `name` lookup against the loaded library at deploy time. An entry
-   is therefore
-   `{ "name": "HTTP", "groupId": "org.mule.versionless.connectors", "artifactId": "mule-http-connector" }`
-   (the switch writer omits `version` — the published versionless version differs
-   from the app's classic pin, so the plugin resolves it via its version strategy).
-   Drop the coordinate and the **build** fails (`entries with only a 'name' are no
-   longer supported`); drop `name` (or get its case wrong — `HTTP`, not `http`) and
-   the **build still passes** but **deploy** fails (`missing field 'name'`, or
-   `app requires connectors not installed on this host`), because the plugin copies
-   the manifest into the jar untouched and the runtime reads `name` from it there.
+   error to warn you. The default app name is the jar's file stem, so an in-tree
+   deploy yields a long app name — that is expected; copy the exact `name` from
+   the deploy response, or pass your own name to `deploy`.
+5. **Connector `artifactId` values in `project-manifest.json` are matched case-sensitively.**
+   Each connector is `{ "groupId": "org.mule.versionless.connectors", "artifactId": "<connector-maven-artifactId>" }`,
+   where the `artifactId` is the connector's Maven artifactId — e.g. `mule-http-connector`
+   — copied verbatim from the pom dependency the switch moved into the manifest. The
+   runtime does an exact, case-sensitive lookup against the loaded connector library, so a
+   mismatched or altered `artifactId` deploys as `app requires connectors not installed on
+   this host` even when the connector is bundled. Keep the `artifactId` exactly as the
+   switch wrote it.
+6. **Every request to the app port needs the app name header.** The runtime keeps
+   one route table per app. `deploy-run.sh deploy` sends `{"name","path"}` to
+   `POST /apps`. The name defaults to the jar's file stem, sanitized to 1–128
+   characters of `A-Za-z0-9._-`. Pass a second argument to choose another name.
+   Every request to port 8081 must then carry `x-muleversionless-appname: <name>`.
+   `deploy-run.sh run` adds it for you. For any other client, such as `curl`, add it
+   yourself. A missing, repeated, empty or non-ASCII header returns `400`. An
+   unknown app returns `404`. The flow never sees the header. This needs a
+   `mule-server` built from a ref that includes the header routing (mule-versionless
+   PR #398). Older bundled binaries ignore the name and the header.
 
 ### Step 1: Confirm the project and set up the toolchain
 
@@ -423,10 +430,12 @@ lookup. Add `name` to the entry (keeping the coordinate) and rebuild (Rule 5).
 runtime could not load a connector the app's `project-manifest.json` declares. Either
 (a) the connector library is missing from the runtime's connectors dir — you are on a
 classifier whose ZIP has no runtime connector libs (only the linux-amd64 host-lane ZIP
-ships them); (b) the manifest `name`'s **case** is wrong (use `HTTP`, not `http` — see
-Rule 5); or (c) the connector library and `mule-server` were built from different refs,
-so their ABI versions differ — the server log shows
-`'mule_extension' library version mismatch`.
+ships them); (b) the manifest `artifactId` does not match the connector coordinate the
+runtime resolves against — it must be the connector's Maven artifactId exactly as the
+switch wrote it (e.g. `mule-http-connector`), not hand-altered — see Rule 5; or (c) the
+connector library and `mule-server` were built from different refs, so their ABI versions
+differ — the server log shows `'mule_extension' library version mismatch`. Rebuild both
+from the same ref.
 
 **Connector-dependent routing misbehaves but deploy returned `201` (no error):**
 you deployed the jar from `/tmp` or another directory with no ancestor `pom.xml`.
@@ -469,15 +478,15 @@ cargo build --offline --release -p cli                 --bin mule-ast
 cargo build --offline --release -p mule_server         --bin mule-server   # linux-amd64 deploy/run only
 ```
 
-> **Prefer the automated path:** **skill update-runtime-binaries** builds from the
-> right branches and assembles a runtime-tools layout. Use it when you need a
-> platform Nexus doesn't serve, or a local build to feed `RUNTIME_TOOLS_ZIP`.
+> **Assemble a ZIP matching the published layout:** place the three binaries under
+> `<classifier>/` (e.g. `darwin-arm64/descriptor-gen`, `.../mule-ast`) and zip it,
+> then point `RUNTIME_TOOLS_ZIP` at it so `resolve-runtime-tools.sh` unpacks it
+> instead of hitting Nexus. Use this only when you need a platform Nexus doesn't serve.
 
 Re-run `setup.sh`; its smoke test will confirm the tools run.
 
 ## Related Skills
 
-- **skill update-runtime-binaries**: build the native binaries (`descriptor-gen`, `mule-ast`, `mule-server`) locally — use it when Nexus doesn't serve your platform or you need a local `RUNTIME_TOOLS_ZIP`.
 - **skill switch-classic-mule-to-versionless**: convert a classic Mule app to versionless (writes `project-manifest.json`, moves connectors) — run it *before* this skill if the app is still classic.
 - **skill upgrade-mule-app**: upgrade connector/runtime versions and Java compatibility.
 - **skill build-mule-integration**: scaffold a new Mule integration from scratch.

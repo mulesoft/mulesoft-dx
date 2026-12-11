@@ -63,9 +63,12 @@ const MULE_PLUGIN_CLASSIFIER = "mule-plugin";
 const MANIFEST_FILE_NAME = "project-manifest.json";
 const MANIFEST_VERSION = "1.0.0";
 
-// Every manifest connector is written as { groupId, artifactId }. The connector's
-// versionless name (its XML namespace / prefix) is the artifactId; the groupId is
-// always this fixed value — the versionless runtime resolves connectors under it.
+// Every manifest connector is written as { name, groupId, artifactId }. `name` is the
+// connector's Mule XML namespace / prefix — the identity the versionless runtime resolves
+// against when it loads the app. `groupId` is always this fixed value and `artifactId` is the
+// classic Maven artifactId (e.g. mule-http-connector) republished under it — together they are
+// how the build-time resolver fetches the connector bundle. Writing the prefix into artifactId
+// (and dropping name) breaks both the runtime load and the bundle fetch.
 const MANIFEST_CONNECTOR_GROUP_ID = "org.mule.versionless.connectors";
 
 // With --stage, the switch is NON-DESTRUCTIVE: rather than editing the source tree it
@@ -342,27 +345,31 @@ function applyVersionlessPomChanges(raw) {
 // list WITH a parseError set, so the caller can refuse to overwrite rather than
 // silently wiping a hand-edited manifest.
 function readExistingManifest(manifestPath) {
-  if (!existsSync(manifestPath)) return { names: [], parseError: null };
+  if (!existsSync(manifestPath)) return { connectors: [], parseError: null };
   let raw;
   try { raw = readFileSync(manifestPath, "utf8"); }
-  catch (e) { return { names: [], parseError: `could not read: ${e.message}` }; }
+  catch (e) { return { connectors: [], parseError: `could not read: ${e.message}` }; }
   let doc;
   try { doc = JSON.parse(raw); }
-  catch (e) { return { names: [], parseError: `invalid JSON: ${e.message}` }; }
+  catch (e) { return { connectors: [], parseError: `invalid JSON: ${e.message}` }; }
   if (!doc || typeof doc !== "object" || !Array.isArray(doc.connectors)) {
-    return { names: [], parseError: "not a project-manifest.json (missing connectors array)" };
+    return { connectors: [], parseError: "not a project-manifest.json (missing connectors array)" };
   }
-  const names = [];
+  const connectors = [];
   for (const entry of doc.connectors) {
     if (!entry || typeof entry !== "object") continue;
-    // New format stores the connector name in `artifactId`; accept the legacy
-    // name-only format (`name`) too so older manifests still merge cleanly.
-    const raw = typeof entry.artifactId === "string" && entry.artifactId.trim()
-      ? entry.artifactId
-      : (typeof entry.name === "string" ? entry.name : "");
-    if (raw.trim()) names.push(raw.trim());
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    const artifactId = typeof entry.artifactId === "string" ? entry.artifactId.trim() : "";
+    const groupId = typeof entry.groupId === "string" && entry.groupId.trim()
+      ? entry.groupId.trim() : MANIFEST_CONNECTOR_GROUP_ID;
+    // An entry must carry at least one of name/artifactId to be meaningful. A current entry has
+    // both; carry each field over faithfully. A legacy entry that only has one (an old manifest
+    // that stored the prefix in artifactId, or a name-only one) is preserved as best it can be —
+    // the field that is present fills in for the missing one so re-running stays idempotent.
+    if (!name && !artifactId) continue;
+    connectors.push({ name: name || artifactId, groupId, artifactId: artifactId || name });
   }
-  return { names, parseError: null };
+  return { connectors, parseError: null };
 }
 
 function main() {
@@ -388,7 +395,7 @@ function main() {
     stagingDir: staged ? stagingDir : null,  // the staged copy the versionless pom + manifest are written into (null when editing source in place)
     pomPath: null,
     manifestPath: null,
-    connectors: [],        // final, merged manifest connectors ({ groupId, artifactId }): existing + newly added
+    connectors: [],        // final, merged manifest connectors ({ name, groupId, artifactId }): existing + newly added
     existingRetained: [],  // connector names carried over from a pre-existing manifest
     newlyAdded: [],         // connectors migrated on THIS run (detailed), from uncommented pom deps
     declaredButUnused: [],  // mule-plugin deps whose namespace is NOT used in src/main/mule — excluded from the manifest; child-pom ones commented out of the pom, parent-pom ones left in place
@@ -545,24 +552,38 @@ function main() {
     log(JSON.stringify(report, null, 2));
     process.exit(1);
   }
-  report.existingRetained = existing.names;
+  report.existingRetained = existing.connectors.map((c) => c.name);
 
-  // Ordered union: existing names first (order preserved), then new names not already present.
-  const seenNames = new Set(existing.names);
-  const mergedNames = [...existing.names];
+  // Ordered union keyed by versionless name (XML prefix): existing connectors first (their full
+  // {name, groupId, artifactId} preserved, order kept), then this run's new connectors whose name
+  // is not already present. Dedup is by name because that is the one field both a pre-existing
+  // entry and a freshly-derived one always carry (the build-time resolver keys on artifactId, but
+  // a legacy entry may not have the real artifactId to dedup on).
+  const seenNames = new Set(existing.connectors.map((c) => c.name.toLowerCase()));
+  const mergedConnectors = existing.connectors.map((c) => ({
+    name: c.name,
+    groupId: c.groupId || MANIFEST_CONNECTOR_GROUP_ID,
+    artifactId: c.artifactId,
+  }));
   for (const c of report.newlyAdded) {
-    if (seenNames.has(c.name)) continue;
-    seenNames.add(c.name);
-    mergedNames.push(c.name);
+    const key = c.name.toLowerCase();
+    if (seenNames.has(key)) continue;
+    seenNames.add(key);
+    mergedConnectors.push({
+      name: c.name,
+      groupId: MANIFEST_CONNECTOR_GROUP_ID,
+      artifactId: c.artifactId,
+    });
   }
 
-  // Connectors are written as { groupId, artifactId }: the connector's versionless
-  // name (its XML namespace / prefix) is the artifactId that the runtime resolves
-  // against, under the fixed versionless connector groupId.
-  report.connectors = mergedNames.map((name) => ({
-    groupId: MANIFEST_CONNECTOR_GROUP_ID,
-    artifactId: name,
-  }));
+  // Each connector is written as { name, groupId, artifactId }. `name` is the Mule XML prefix the
+  // versionless runtime resolves against at load time; `groupId:artifactId` is how the build-time
+  // resolver fetches the connector bundle, where artifactId is the classic Maven artifactId
+  // republished under the fixed versionless groupId. `version` is intentionally omitted — the
+  // published versionless connector version differs from the app's classic pin, so pinning the
+  // classic version here would point at a bundle that does not exist in the connector repository;
+  // the build resolves a version via its connector version strategy (or a hand-added pin).
+  report.connectors = mergedConnectors;
   const manifestDoc = {
     version: MANIFEST_VERSION,
     connectors: report.connectors,

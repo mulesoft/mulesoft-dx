@@ -103,15 +103,19 @@ passes it:
    `os`) — cross-checking the namespaces actually declared in the app's Mule XML.
 3. **Writes** `project-manifest.json` next to `pom.xml` (in the staged copy under
    `--stage`), merging in any manifest already present. Each connector is written as
-   `{ groupId, artifactId }` — the versionless name (XML namespace / prefix) is the
-   `artifactId` the runtime resolves against, under the fixed groupId
-   `org.mule.versionless.connectors`:
+   `{ name, groupId, artifactId }`. `name` is the versionless name (XML namespace /
+   prefix) the runtime resolves against at load time; `groupId` is the fixed
+   `org.mule.versionless.connectors`; `artifactId` is the classic Maven artifactId
+   (e.g. `mule-http-connector`) republished under that groupId, which is how the
+   build-time resolver fetches the connector bundle. `version` is omitted — the
+   published versionless version differs from the app's classic pin, so the build
+   resolves it via its connector version strategy (or a pin added by hand):
    ```json
    {
      "version": "1.0.0",
      "connectors": [
-       { "groupId": "org.mule.versionless.connectors", "artifactId": "http" },
-       { "groupId": "org.mule.versionless.connectors", "artifactId": "salesforce" }
+       { "name": "http", "groupId": "org.mule.versionless.connectors", "artifactId": "mule-http-connector" },
+       { "name": "salesforce", "groupId": "org.mule.versionless.connectors", "artifactId": "mule-salesforce-connector" }
      ]
    }
    ```

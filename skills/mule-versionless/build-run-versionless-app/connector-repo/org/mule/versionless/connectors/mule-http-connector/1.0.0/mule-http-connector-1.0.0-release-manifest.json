@@ -1,8 +1,0 @@
-{
-  "groupId": "org.mule.versionless.connectors",
-  "artifactId": "mule-http-connector",
-  "version": "1.0.0",
-  "classifier": "connector-versionless",
-  "zipSha256": "6d560a8d3340b147a798b2100d50380ae91e53faa3e02cef8e95b17839936491",
-  "zipSize": 27693
-}

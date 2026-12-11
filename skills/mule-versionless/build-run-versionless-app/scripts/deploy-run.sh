@@ -25,13 +25,19 @@
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-arch="$(uname -m)"; case "${arch}" in arm64|aarch64) arch="arm64";; x86_64|amd64) arch="x86_64";; esac
-BIN_DIR="${SKILL_DIR}/bin/${os}-${arch}"
-SERVER="${BIN_DIR}/mule-server"
-# The runtime loads connectors as native libraries from this directory at deploy time. Honor a
-# caller-provided MULE_CONNECTOR_DIR; otherwise default to the bundled set shipped with the skill.
-CONNECTOR_DIR="${MULE_CONNECTOR_DIR:-${BIN_DIR}/connectors}"
+# mule-server + the runtime connector libraries are NOT checked in; they ship only in the
+# linux-amd64 host-lane runtime-tools ZIP. The darwin/arm64 cross ZIP that setup.sh pulls on a
+# Mac carries only descriptor-gen + mule-ast, so deploy/run works on linux-amd64 (or a locally
+# built runtime) — on a darwin host it is out of scope (the "until the build" handover stops at
+# build.sh). This script therefore locates mule-server in the Nexus-tools cache, not a bundled bin/.
+TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
+SERVER="$(find "${TOOLS_CACHE}" -type f -name mule-server 2>/dev/null | head -1 || true)"
+# The runtime dlopens connectors from this dir at deploy time. Honor a caller-provided
+# MULE_CONNECTOR_DIR; otherwise use the connectors/ dir alongside the resolved server, if any.
+CONNECTOR_DIR="${MULE_CONNECTOR_DIR:-}"
+if [ -z "${CONNECTOR_DIR}" ] && [ -n "${SERVER}" ]; then
+  CONNECTOR_DIR="$(dirname "${SERVER}")/connectors"
+fi
 CONTROL_PORT="${MULE_CONTROL_PORT:-9090}"
 APP_PORT="${MULE_APP_PORT:-8081}"
 CONTROL="http://127.0.0.1:${CONTROL_PORT}"
@@ -45,7 +51,14 @@ case "${cmd}" in
     if [ -f "${PIDFILE}" ] && kill -0 "$(cat "${PIDFILE}")" 2>/dev/null; then
       echo "mule-server already running (pid $(cat "${PIDFILE}"))."; exit 0
     fi
-    [ -x "${SERVER}" ] || { echo "ERROR: ${SERVER} missing — run scripts/setup.sh first." >&2; exit 1; }
+    if [ -z "${SERVER}" ] || [ ! -x "${SERVER}" ]; then
+      echo "ERROR: no mule-server in ${TOOLS_CACHE}." >&2
+      echo "       deploy/run needs the linux-amd64 host-lane runtime-tools (mule-server +" >&2
+      echo "       connector libs); the darwin cross ZIP ships only the build tools. Run this" >&2
+      echo "       on linux-amd64, or point MULE_CONNECTOR_DIR + a locally built mule-server." >&2
+      echo "       The 'until the build' path (setup.sh -> build.sh) does not need this." >&2
+      exit 1
+    fi
     MULE_CONTROL_PORT="${CONTROL_PORT}" MULE_APP_PORT="${APP_PORT}" MULE_CONNECTOR_DIR="${CONNECTOR_DIR}" \
       "${SERVER}" >"${LOGFILE}" 2>&1 &
     echo $! > "${PIDFILE}"

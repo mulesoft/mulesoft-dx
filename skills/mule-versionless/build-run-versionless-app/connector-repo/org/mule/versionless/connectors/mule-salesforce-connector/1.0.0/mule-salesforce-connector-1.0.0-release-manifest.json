@@ -1,8 +1,0 @@
-{
-  "groupId": "org.mule.versionless.connectors",
-  "artifactId": "mule-salesforce-connector",
-  "version": "1.0.0",
-  "classifier": "connector-versionless",
-  "zipSha256": "5687c156188faa41af3da6b60440cd8af4e904ee4ac90653b9c5f40385661139",
-  "zipSize": 8073
-}

@@ -4,29 +4,37 @@ Bundled mule-maven-plugin modules — m2-plugin/
  records where each jar came from.)
 
 All five modules share version 4.11.0-SNAPSHOT, built from the
-mule-maven-plugin repo, branch tzeree/versionless-switch-validation-on-build
-at commit 998925e5 ("Run the versionless switch validator as a build gate
-at the validate phase"). That branch is the switch-gate commit on top of the
-merged versionless-library-connectors PR tip (136fac75), so this whole bundle
-carries TWO capabilities the earlier (3cb29198) bundle lacked:
+mule-maven-plugin repo, branch tzeree/versionless-core-runtime-provided.
+Four are at commit 998925e5 ("Run the versionless switch validator as a build
+gate at the validate phase"); mule-packager is one commit ahead at 8b62aa54
+("stop staging a core descriptor" — see its block). 8b62aa54 touches ONLY
+mule-packager, so the five are still a matched set. That branch is the
+switch-gate + core-fix pair on top of the merged versionless-library-connectors
+PR tip (136fac75), so this whole bundle carries TWO capabilities the earlier
+(3cb29198) bundle lacked:
 
   1. The switch-validation gate (mule:validate-switch at the validate phase;
-     SwitchValidationMojo). mvn package now resolves and runs the
-     versionless-validator — see m2-validator/ — and fails the build on a
-     non-switchable app before packaging.
+     SwitchValidationMojo). mvn package now resolves the versionless-validator
+     jar by GAV from the internal Nexus (NOT a vendored m2-validator/ — that is
+     gone) and runs it, failing the build on a non-switchable app before
+     packaging.
   2. The Maven-repo connector-resolution model. ProcessSourcesMojo resolves
-     each connector in project-manifest.json by groupId:artifactId:version
+     each connector in project-manifest.json by groupId:artifactId[:version]
      from a Maven repository (connectorRepositoryUrl / connectorRepositoryIds
      / connectorVersionStrategy), reading a connector-versionless.zip plus a
-     release-manifest.json per connector. The old -DconnectorExchangeBase
-     file:// exchange-stub mechanism is GONE at this tip; build.sh now points
-     the plugin at the bundled file:// connector-repo/ (see that directory and
-     build.sh) with connectorVersionStrategy=PINNED.
+     release-manifest.json per connector. Both the old -DconnectorExchangeBase
+     exchange-stub AND the later vendored file:// connector-repo/ are GONE;
+     build.sh now points the plugin at the internal Nexus snapshots repo
+     (connectorRepositoryUrl=$NEXUS_SNAPSHOTS_URL,
+     connectorVersionStrategy=LATEST_SNAPSHOT). Nothing but these plugin jars
+     is checked into the skill.
 
 The versionless build path lives only in this unreleased SNAPSHOT, which is
-why the jars are vendored here. All five were rebuilt together from 998925e5
-(mvn -pl <module> -am install), so they are a matched set — do not mix with
-jars from an older commit.
+why the jars are vendored here — the ONE artifact set the skill is allowed to
+check in, until PR #1151 merges and the plugin releases. They were rebuilt with
+mvn -pl <module> -am install: four at 998925e5, mule-packager at 8b62aa54
+(a superset — 8b62aa54 only edits mule-packager), so they are a matched set —
+do not mix with jars from an older commit.
 
 mule-maven-plugin        (REFRESHED — carries the switch gate)
   version: 4.11.0-SNAPSHOT
@@ -53,14 +61,14 @@ mule-maven-plugin        (REFRESHED — carries the switch gate)
   note:    Previous bundle shipped the 2026-09-04 mojo jar (783a66128dad,
            88295 bytes), which had no switch goal. Refreshed to 998925e5.
 
-mule-packager            (REFRESHED — PR-tip connector resolution)
+mule-packager            (REFRESHED — core fix on top of PR tip)
   version: 4.11.0-SNAPSHOT
   jar:     org/mule/tools/maven/mule-packager/4.11.0-SNAPSHOT/mule-packager-4.11.0-SNAPSHOT.jar
-  sha256:  0e1fdfd792a4...   size: 272662 bytes
+  sha256:  7a5bee65f20b...   size: 272470 bytes
   pom:     .../mule-packager-4.11.0-SNAPSHOT.pom  (152edaba1abe, 5828 bytes)
-  branch:  tzeree/versionless-switch-validation-on-build
-  commit:  998925e5  (PR-tip; carries the connector-resolution model below)
-  built:   2026-12-10
+  branch:  tzeree/versionless-core-runtime-provided
+  commit:  8b62aa54  (= 998925e5 + "stop staging a core descriptor"; carries the connector-resolution model below)
+  built:   2026-12-11
   carries:
     Maven-repo connector resolution (ConnectorSchemaResolver,
     MavenRepositoryBundleSource, FallbackConnectorBundleSource,
@@ -75,7 +83,12 @@ mule-packager            (REFRESHED — PR-tip connector resolution)
     this tip.
   note:    Previous bundle shipped 66b8ce58399b (217584 bytes, commit
            3cb29198), which still used the -DconnectorExchangeBase
-           exchange-stub mechanism. Refreshed to the PR tip.
+           exchange-stub mechanism. Refreshed to the PR tip, then advanced to
+           8b62aa54: removes stageCore() so the plugin NEVER shells out to
+           'descriptor-gen core'. REQUIRED now that setup.sh pulls the Nexus
+           descriptor-gen, whose build (#4+, 5bde7a743) dropped the 'core'
+           subcommand — core is runtime-provided. The other four modules stay
+           at 998925e5 (8b62aa54 does not touch them).
 
 mule-classloader-model   (REFRESHED — matched set)
   version: 4.11.0-SNAPSHOT
@@ -104,7 +117,7 @@ mule-artifact-tools      (REFRESHED — pom only)
 Refreshing a module
 ----------------------------------------------------------------------
 1. In the mule-maven-plugin checkout, on branch
-   tzeree/versionless-switch-validation-on-build (or its successor once the
+   tzeree/versionless-core-runtime-provided (or its successor once the
    PR merges to master), build the module:
      mvn -q -pl <module> -am install -DskipTests
    (install, not just package — setup.sh resolves these from ~/.m2.)

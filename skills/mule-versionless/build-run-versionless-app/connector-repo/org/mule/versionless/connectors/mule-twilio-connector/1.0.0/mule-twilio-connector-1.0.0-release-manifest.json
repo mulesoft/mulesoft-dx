@@ -1,0 +1,8 @@
+{
+  "groupId": "org.mule.versionless.connectors",
+  "artifactId": "mule-twilio-connector",
+  "version": "1.0.0",
+  "classifier": "connector-versionless",
+  "zipSha256": "1bc8054275786b6f6d67350abef6bf660e99090d74d46508ebb59d545b3f7733",
+  "zipSize": 46637
+}

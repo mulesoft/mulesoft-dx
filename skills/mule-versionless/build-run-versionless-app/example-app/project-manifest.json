@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
   "connectors": [
-    { "groupId": "org.mule.versionless.connectors", "artifactId": "HTTP" }
+    { "name": "HTTP", "groupId": "org.mule.versionless.connectors", "artifactId": "mule-http-connector", "version": "1.0.0" }
   ]
 }

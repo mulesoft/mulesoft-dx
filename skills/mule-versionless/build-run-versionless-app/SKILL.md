@@ -4,9 +4,10 @@ description: >
   Build a versionless Mule application to a deployable jar and run it on the
   versionless runtime — no IDE, no platform connection, no network. Bundles the
   native build/runtime binaries (descriptor-gen, mule-ast, mule-server), the
-  mule-maven-plugin snapshot, and a connector exchange stub, so `mvn package`
-  generates connector schemas + the artifact AST and the runtime deploys and
-  serves the flows over HTTP. TRIGGER when: user asks to "build/package a
+  mule-maven-plugin snapshot, the versionless switch validator, and a connector
+  repository, so `mvn package` gates switchability, generates connector schemas +
+  the artifact AST, and the runtime deploys and serves the flows over HTTP.
+  TRIGGER when: user asks to "build/package a
   versionless Mule app", "run/deploy a versionless app", "test the versionless
   build end-to-end", "generate the artifact.ast", or "start the versionless
   runtime". DO NOT TRIGGER when: the user wants to convert a classic app to
@@ -29,15 +30,15 @@ metadata:
 You are a MuleSoft tooling specialist taking a **versionless** Mule application
 from source to a running flow, entirely offline.
 
-A versionless app declares its connectors in `project-manifest.json` — each as
-`{ "groupId": "org.mule.versionless.connectors", "artifactId": "<name>" }` (not by
-the app's own Maven coordinate in `pom.xml`) and uses
-`<packaging>mule-application-versionless</packaging>`. Building one is not a
-plain `mvn package`: the build shells out to two native binaries and fetches
-connector schemas from an exchange, and the result runs on a native runtime, not
-the JVM Mule runtime. This skill bundles everything those steps need, so the
-whole loop runs with no network and no separately-installed toolchain beyond a
-JDK and Maven.
+A versionless app declares its connectors by Maven coordinate
+(`groupId`/`artifactId`/`version`) in `project-manifest.json` (not by dependency
+in `pom.xml`) and uses `<packaging>mule-application-versionless</packaging>`.
+Building one is not a plain `mvn package`: the build first gates the app's
+switchability with the versionless validator, then shells out to two native
+binaries and resolves connector schemas from a Maven repository, and the result
+runs on a native runtime, not the JVM Mule runtime. This skill bundles everything
+those steps need, so the whole loop runs with no network and no
+separately-installed toolchain beyond a JDK and Maven.
 
 ## When to Use This Skill
 
@@ -61,21 +62,22 @@ Given a versionless Mule project root (a `pom.xml` with
 `<packaging>mule-application-versionless</packaging>`), it:
 
 1. **Sets up** the local toolchain once: installs the bundled
-   `mule-maven-plugin:4.11.0-SNAPSHOT` into `~/.m2` and verifies the bundled
+   `mule-maven-plugin:4.11.0-SNAPSHOT` and the bundled
+   `versionless-validator:0.0.1-SNAPSHOT` into `~/.m2`, and verifies the bundled
    native binaries run on this host.
-2. **Builds** the app with `mvn package`, driving the bundled `descriptor-gen`
-   (connector `dsl.json` + `schema.xsd`, and the baked mule-core descriptor) and
-   `mule-ast` (the app's flow XML → `META-INF/mule-artifact/artifact.ast`), with
-   connector `extension-model.json` fetched from the bundled `file://` exchange
-   stub. Output: a `*-mule-application-versionless.jar`.
+2. **Builds** the app with `mvn package`. The plugin first runs the switch
+   validator at the `validate` phase and **fails the build** if the app cannot
+   switch to a versionless runtime; on a clean app it then drives the bundled
+   `descriptor-gen` (connector `dsl.json` + `schema.xsd`, and the baked mule-core
+   descriptor) and `mule-ast` (the app's flow XML →
+   `META-INF/mule-artifact/artifact.ast`), with each connector's
+   `extension-model.json` resolved by Maven coordinate from the bundled `file://`
+   connector repository. Output: a `*-mule-application-versionless.jar`.
 3. **Deploys and runs** the jar on the bundled `mule-server`: the runtime reads
    only `META-INF/mule-artifact/artifact.ast` from the jar, `dlopen`s each connector
    the app's `project-manifest.json` declares from the bundled
    `bin/<os>-<arch>/connectors/` directory, builds the flows, and registers one
-   HTTP route per flow that has an `<http:listener>` source, at the listener's
-   `path`. A flow without a source gets no route. The app name is sent at deploy time, and
-   every request to the app port must carry it in the `x-muleversionless-appname`
-   header (see Rule 6).
+   HTTP route per flow at `/<app>/<flow>`.
 
 The three phases correspond to the three bundled scripts (`setup.sh`,
 `build.sh`, `deploy-run.sh`).
@@ -87,17 +89,25 @@ The three phases correspond to the three bundled scripts (`setup.sh`,
 | `bin/<os>-<arch>/{descriptor-gen,mule-ast,mule-server}` | native build + runtime binaries | the build and runtime cannot run without them; they are not on any package registry |
 | `bin/<os>-<arch>/connectors/*.dylib` (`.so` on Linux) | native runtime connector libraries (e.g. `libmule_connector_http`) | `mule-server` `dlopen`s connectors at deploy time from `MULE_CONNECTOR_DIR`; `deploy-run.sh` points that here. Without it, any app that declares a connector fails to deploy. Must be ABI-compatible with the bundled `mule-server` (build both from the same ref) |
 | `m2-plugin/org/mule/tools/maven/**` | `mule-maven-plugin:4.11.0-SNAPSHOT` (5 modules, jar+pom) | the versionless build path lives in this snapshot, published to no remote repo (see "Why bundle the plugin") |
-| `exchange-stub/assets/{http,salesforce,twilio}-1.0.0.zip` | connector `extension-model.json` bundles | the build fetches connector schemas from here via `file://`; shipping the zips removes the go-runtime-sibling dependency |
+| `m2-validator/org/mule/tools/versionless/**` | `versionless-validator:0.0.1-SNAPSHOT` (fat jar + pom) | the plugin's `validate-switch` goal resolves this by GAV and shells out to it to gate switchability; it is on no remote repo the skill can reach offline |
+| `connector-repo/org/mule/versionless/connectors/**` | a `file://` Maven repo of connector bundles (`connector-versionless.zip` + `release-manifest.json` per connector) | the build resolves each connector the app declares by Maven coordinate from here; shipping the bundles removes any network/Exchange dependency |
 | `example-app/` | a ready-to-build versionless demo app | a self-contained target to prove the loop end-to-end |
 
-### Why bundle the plugin
+### Why bundle the plugin and validator
 
 `mule-maven-plugin:4.11.0-SNAPSHOT` is **not** on any remote Maven repository —
 it exists only as a local `mvn install` from the plugin's feature branch. A
 versionless `mvn package` therefore fails on any machine that hasn't installed
-it. `setup.sh` copies the bundled jar+pom set into the user's `~/.m2` so the
-build resolves it locally, offline. It writes only under
-`~/.m2/repository/org/mule/tools/maven/` and is idempotent.
+it. The same is true of `versionless-validator:0.0.1-SNAPSHOT`, which the
+plugin's `validate-switch` goal resolves by GAV from `~/.m2` and runs as the
+switch gate. `setup.sh` copies both bundled jar+pom sets into the user's `~/.m2`
+so the build resolves them locally, offline. It writes only under
+`~/.m2/repository/org/mule/tools/maven/` and
+`~/.m2/repository/org/mule/tools/versionless/`, and is idempotent.
+
+Connectors are **not** seeded into `~/.m2`: `build.sh` points the plugin at the
+bundled `connector-repo/` as a `file://` repository (`-D` flags), and Maven
+Resolver reads a `file://` repo directly — no install step, no `~/.m2` pollution.
 
 ## Prerequisites
 
@@ -119,9 +129,9 @@ location, so they work from any CWD.
 
 | Script | Purpose |
 | --- | --- |
-| `scripts/setup.sh` | Install the bundled plugin into `~/.m2`; verify binaries + toolchain. Run once per machine. |
-| `scripts/build.sh [--stage] <project-dir>` | `mvn clean package` with the bundled binaries + exchange stub. Produces the versionless jar. Builds `<project-dir>` as-is by default. Pass `--stage` to build the staged tree at `<project-dir>/target/versionless-staging/` (written by the **switch-classic-mule-to-versionless** skill with its own `--stage`); pointing it at the staging dir itself builds it directly. |
-| `scripts/deploy-run.sh {start\|stop\|deploy <jar> [name]\|run <path> [body]\|list\|undeploy <app>}` | Drive the bundled runtime. `deploy` sends the app name. `run` sends the `x-muleversionless-appname` header. |
+| `scripts/setup.sh` | Install the bundled plugin + switch validator into `~/.m2`; verify binaries + toolchain. Run once per machine. |
+| `scripts/build.sh <project-dir>` | `mvn clean package` with the bundled binaries + `file://` connector repo; runs the switch gate, then produces the versionless jar. |
+| `scripts/deploy-run.sh {start\|stop\|deploy <jar>\|run <app>/<flow> [body]\|list\|undeploy <app>}` | Drive the bundled runtime. |
 
 ## Workflow
 
@@ -133,10 +143,10 @@ location, so they work from any CWD.
    **skill switch-classic-mule-to-versionless**.
 2. **Run `setup.sh` before the first build on a machine.** It is idempotent — a
    redundant run is harmless — but skipping it on a fresh machine makes the build
-   fail resolving the plugin.
-3. **Never mutate the user's app to make it build.** The binaries and exchange
-   base are passed to Maven as `-D` flags by `build.sh`; do not edit the pom to
-   hardcode paths.
+   fail resolving the plugin or the switch validator.
+3. **Never mutate the user's app to make it build.** The binaries and the
+   connector-repo URL are passed to Maven as `-D` flags by `build.sh`; do not edit
+   the pom to hardcode paths.
 4. **Deploy the jar in-tree — never copy it out of the project.** At deploy time
    the runtime discovers the app's `project-manifest.json` by walking up from the
    jar's location to an ancestor `pom.xml`; only then does it load the connectors
@@ -146,25 +156,20 @@ location, so they work from any CWD.
    severs that discovery — the connectors never load and a connector-dependent app
    silently falls back to builtin behavior (e.g. an APIkit
    `<http:listener path="/api/*">` fails to mount at `/api/*`), with no deploy
-   error to warn you. The default app name is the jar's file stem, so an in-tree
-   deploy yields a long app name — that is expected; copy the exact `name` from
-   the deploy response, or pass your own name to `deploy`.
-5. **Connector `artifactId` values in `project-manifest.json` are matched case-sensitively.**
-   Each connector is `{ "groupId": "org.mule.versionless.connectors", "artifactId": "<name>" }`,
-   and the `artifactId` must equal the connector's canonical extension name — `HTTP`, not
-   `http`. The runtime does an exact-name lookup against the loaded library, so a
-   case mismatch deploys as `app requires connectors not installed on this host`
-   even when the connector is bundled.
-6. **Every request to the app port needs the app name header.** The runtime keeps
-   one route table per app. `deploy-run.sh deploy` sends `{"name","path"}` to
-   `POST /apps`. The name defaults to the jar's file stem, sanitized to 1–128
-   characters of `A-Za-z0-9._-`. Pass a second argument to choose another name.
-   Every request to port 8081 must then carry `x-muleversionless-appname: <name>`.
-   `deploy-run.sh run` adds it for you. For any other client, such as `curl`, add it
-   yourself. A missing, repeated, empty or non-ASCII header returns `400`. An
-   unknown app returns `404`. The flow never sees the header. This needs a
-   `mule-server` built from a ref that includes the header routing (mule-versionless
-   PR #398). Older bundled binaries ignore the name and the header.
+   error to warn you. The route prefix is the jar's file stem, so an in-tree
+   deploy yields a long `/<artifact-name>/<flow>` route — that is expected; copy
+   the exact route from the deploy response rather than shortening the jar name.
+5. **Each `project-manifest.json` connector entry needs BOTH a Maven coordinate
+   and a `name` — they feed two different steps.** The build-time plugin resolves
+   the connector bundle by `groupId`/`artifactId`/`version`; the runtime then does
+   an exact, case-sensitive `name` lookup against the loaded library at deploy
+   time. An entry is therefore
+   `{ "name": "HTTP", "groupId": "…", "artifactId": "mule-http-connector", "version": "1.0.0" }`.
+   Drop the coordinate and the **build** fails (`entries with only a 'name' are no
+   longer supported`); drop `name` (or get its case wrong — `HTTP`, not `http`) and
+   the **build still passes** but **deploy** fails (`missing field 'name'`, or
+   `app requires connectors not installed on this host`), because the plugin copies
+   the manifest into the jar untouched and the runtime reads `name` from it there.
 
 ### Step 1: Confirm the project and set up the toolchain
 
@@ -181,9 +186,10 @@ If it is not versionless, stop (see Rule 1). Otherwise run setup (safe to repeat
 <skill-dir>/scripts/setup.sh
 ```
 
-This installs the plugin and smoke-tests the binaries. If setup reports an
-unsupported platform or a binary that won't run, resolve that first
-([Unsupported platform](#unsupported-platform)) — the build can't succeed otherwise.
+This installs the plugin + switch validator and smoke-tests the binaries. If
+setup reports an unsupported platform or a binary that won't run, resolve that
+first ([Unsupported platform](#unsupported-platform)) — the build can't succeed
+otherwise.
 
 > **No project of your own?** Use the bundled demo: copy `example-app/` to a
 > writable directory and build that. It is a one-flow app whose `<choice>`
@@ -195,8 +201,14 @@ unsupported platform or a binary that won't run, resolve that first
 <skill-dir>/scripts/build.sh <project-dir>
 ```
 
-Watch the Maven log for the versionless markers — they confirm the pipeline fired:
+Watch the Maven log for the markers — they confirm each stage fired, in order:
 
+- `Validating versionless switchability (profile 'strict')…` then `… passed` —
+  the switch gate. If the app **cannot** switch, the build **stops here** with
+  `The application cannot switch to a versionless Mule runtime` and no jar is
+  produced (see [Troubleshooting](#troubleshooting)).
+- `Fetching connector '…' org.mule.versionless.connectors:…` — each declared
+  connector resolved from the bundled `file://` repo.
 - `'versionlessMode' enabled: … generating the AST via the mule-ast binary …`
 - `Generated artifact.ast at …/target/META-INF/mule-artifact/artifact.ast`
 - `Building zip: …-mule-application-versionless.jar`
@@ -228,33 +240,27 @@ Rule 4). Do **not** copy it to `/tmp` first:
 
 ```bash
 JAR="$(ls <project-dir>/target/*-mule-application-versionless.jar)"
-<skill-dir>/scripts/deploy-run.sh deploy "$JAR"          # app name = the jar's file stem
-<skill-dir>/scripts/deploy-run.sh deploy "$JAR" my-app   # or choose the name
-# → {"name":"…-mule-application-versionless","flow_count":1,"routes":["/flowtotestpayload"],"status":"deployed"}
+<skill-dir>/scripts/deploy-run.sh deploy "$JAR"
+# → {"name":"…-mule-application-versionless","flow_count":1,"routes":["/…-mule-application-versionless/flowtotestpayload"],"status":"deployed"}
 ```
 
-The registered routes are the `<http:listener>` paths (for example `/flowtotestpayload`
-or an APIkit `/api/*`). Copy the exact route from the deploy response. The request
-body becomes the message payload; pass JSON to exercise expression-driven flows.
-`run` sends the app name header for you. It uses the only deployed app, or
-`MULE_APP_NAME` when more than one app is deployed:
+The route prefix is the jar's file stem, so an in-tree deploy yields a long
+`/<artifact-name>/<flow>` route — expected. Capture the exact route from the
+deploy response and reuse it. The request body becomes the message payload; pass
+JSON to exercise expression-driven flows:
 
 ```bash
-ROUTE="flowtotestpayload"   # copy from the deploy response's routes[]
+ROUTE="<artifact-name>/flowtotestpayload"   # copy from the deploy response's routes[]
 <skill-dir>/scripts/deploy-run.sh run "$ROUTE" '{"msg":"hi"}'
 # → Versionless is ready to rock!
 <skill-dir>/scripts/deploy-run.sh run "$ROUTE" '{}'
 # → Are you sure you want to build your integration with Classic Mule?
 ```
 
-With several apps deployed, or with your own client, name the app yourself:
-
-```bash
-MULE_APP_NAME="<name>" <skill-dir>/scripts/deploy-run.sh run api/books '{}'
-curl -H 'x-muleversionless-appname: <name>' http://localhost:8081/api/books
-```
-
-Always use the exact routes from the deploy response. List and clean up as needed:
+For an APIkit-style app the registered routes are the listener paths themselves
+(e.g. `/api/*`), not `/<app>/<flow>` — hit them directly (e.g.
+`curl http://localhost:8081/api/books`). Always use the exact routes from the
+deploy response. List and clean up as needed:
 
 ```bash
 <skill-dir>/scripts/deploy-run.sh list
@@ -282,7 +288,11 @@ follow-up (a port override, a platform rebuild), state it plainly.
   the runtime rejects a duplicate name with `409`. ❌ Don't expect a second
   `deploy` of the same name to replace the first.
 - **Leave the app's files alone.** ✅ Everything the build needs is passed as
-  `-D` flags. ❌ Don't hardcode binary paths or the exchange base into the pom.
+  `-D` flags. ❌ Don't hardcode binary paths or the connector-repo URL into the pom.
+- **Keep both the coordinate and `name` in the manifest.** ✅ Every
+  `project-manifest.json` connector entry carries `groupId`/`artifactId`/`version`
+  (for the build) *and* `name` (for the deploy). ❌ Don't trim it to just the
+  coordinate — the build passes but the deploy fails on the missing `name` (Rule 5).
 
 ## Troubleshooting
 
@@ -290,9 +300,29 @@ follow-up (a port override, a platform rebuild), state it plainly.
 classic app; this skill does not build it. Use
 **skill switch-classic-mule-to-versionless** to convert it first.
 
-**Build fails resolving `mule-maven-plugin:4.11.0-SNAPSHOT`:** `setup.sh` was not
-run (or ran against a different `~/.m2`). Re-run `scripts/setup.sh` and confirm
-it prints "installed mule-maven-plugin".
+**Build fails resolving `mule-maven-plugin:4.11.0-SNAPSHOT` or
+`versionless-validator:0.0.1-SNAPSHOT`:** `setup.sh` was not run (or ran against
+a different `~/.m2`). Re-run `scripts/setup.sh` and confirm it prints "installed
+mule-maven-plugin" and "installed versionless-validator".
+
+**Build fails at `validate`, `The application cannot switch to a versionless Mule
+runtime`:** this is the switch gate doing its job — the app uses something the
+versionless runtime can't honor. The validator writes a report (path printed in
+the log) listing the blockers. This is a real finding about the app, not a skill
+defect; fix the flagged constructs (or run
+**skill switch-classic-mule-to-versionless** for guidance) and rebuild. The
+build stops before packaging, so no jar is produced.
+
+**Build fails, `entries with only a 'name' are no longer supported`:** a
+`project-manifest.json` connector entry is missing its Maven coordinate. Add
+`groupId`/`artifactId`/`version` alongside the `name` (Rule 5).
+
+**Build fails fetching a connector (`… has no connector bundle`, `missing
+<model>`, or a verify/sha256 error):** the declared coordinate isn't in the
+bundled `connector-repo/`, or its `release-manifest.json` doesn't match the zip.
+Confirm the app declares a connector the repo ships (`mule-http-connector`,
+`mule-salesforce-connector`, `mule-twilio-connector`) with `version` `1.0.0`, or
+add the connector to the repo (see `connector-repo/PROVENANCE.txt`).
 
 **Build fails: `Cannot run program "…/descriptor-gen"` or `mule-ast`:** the
 binary for this OS/arch is missing or not executable. See
@@ -309,11 +339,16 @@ Rebuild with `build.sh` and confirm the `✓` line.
 **Deploy `400`, `artifact contains no flows`:** the AST has only configs/sources
 (e.g. just an `<http:listener-config>`), no `<flow>`. Add a named flow.
 
+**Deploy fails parsing the manifest, `missing field \`name\``:** the build
+succeeded but the jar's `project-manifest.json` has a connector entry with only a
+Maven coordinate and no `name`. The runtime reads `name` for its connector
+lookup. Add `name` to the entry (keeping the coordinate) and rebuild (Rule 5).
+
 **Deploy `400`, `app requires connectors not installed on this host: <name>`:** the
 runtime could not load a connector the app's `project-manifest.json` declares. Either
 (a) the connector library is missing from `bin/<os>-<arch>/connectors/` — rebuild it
 per [Unsupported platform](#unsupported-platform) or run **skill
-update-runtime-binaries**; (b) the manifest name's **case** is wrong (use `HTTP`, not
+update-runtime-binaries**; (b) the manifest `name`'s **case** is wrong (use `HTTP`, not
 `http` — see Rule 5); or (c) the connector library and `mule-server` were built from
 different refs, so their ABI versions differ — the server log shows
 `'mule_extension' library version mismatch`. Rebuild both from the same ref.
@@ -322,33 +357,18 @@ different refs, so their ABI versions differ — the server log shows
 you deployed the jar from `/tmp` or another directory with no ancestor `pom.xml`.
 The runtime then can't discover `project-manifest.json`, the declared connectors
 never load, and the app silently falls back to builtin behavior — e.g. an APIkit
-`<http:listener path="/api/*">` fails to mount at `/api/*` and no route
-appears, or requests hit the server's `no route matches path` 404 instead
+`<http:listener path="/api/*">` fails to mount at `/api/*` and only name-based
+routes appear, or requests hit the server's `no route matches path` 404 instead
 of the connector's routing. Deploy the in-tree `target/` jar by absolute path
 (Rule 4, Step 4); confirm the server log shows the connector loaded (e.g.
 `loaded extension "HTTP"`) and the expected paths appear in the deploy response's
 `routes[]`.
 
 **Deploy `409`, `already deployed`:** that app name is live. `undeploy <name>`
-first, or deploy again with a different name: `deploy <jar> <other-name>`.
+first, or deploy from a differently-named jar copy.
 
-**Deploy `400`, `invalid app name`:** the name is not 1–128 characters of
-`A-Za-z0-9._-`, or it is `.` or `..`. The default name is always valid. Check the
-name you passed as the second argument.
-
-**Run `404`, `no route matches path`:** wrong path. Use the exact entry
+**Run `404`, `no route matches path`:** wrong `<app>/<flow>`. Use the exact entry
 from the deploy response's `routes[]` (or `deploy-run.sh list`).
-
-**Run `404`, `no app named '<name>'`:** the header names an app that is not deployed.
-Use the `name` from the deploy response, or set `MULE_APP_NAME` (see Rule 6).
-
-**Deploy returns `"routes":[]` and every `run` is `404`:** no flow has an
-`<http:listener>` source. The runtime registers no route for a source-less flow. Add
-an `<http:listener config-ref="…" path="/…"/>` as the flow's first element.
-
-**Run `400`, `x-muleversionless-appname header is missing` (or repeated / must be a
-non-empty ASCII value):** the request has no usable app name header. Use
-`deploy-run.sh run`, or add the header to your own client (see Rule 6).
 
 **`start` fails, `Address already in use`:** port 9090 or 8081 is taken. Re-run
 with `MULE_CONTROL_PORT=19090 MULE_APP_PORT=18081 <skill-dir>/scripts/deploy-run.sh start`

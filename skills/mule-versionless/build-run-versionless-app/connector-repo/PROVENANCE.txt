@@ -1,0 +1,68 @@
+Bundled connector repository — connector-repo/
+(A Maven-layout repository of versionless connector bundles. build.sh points
+ the plugin at it with -DconnectorRepositoryUrl=file://.../connector-repo so
+ `mvn package` resolves connector schemas offline, with no network and no
+ ~/.m2 pollution — Maven Resolver reads a file:// repo directly.)
+
+ProcessSourcesMojo (PR tip — see m2-plugin/PROVENANCE.txt) resolves each
+connector declared in project-manifest.json by groupId:artifactId:version.
+With connectorVersionStrategy=PINNED and a version pinned per connector in the
+manifest, the resolve goes straight to the pinned coordinates (no version
+listing). For each connector it fetches TWO artifacts:
+
+  <artifactId>-<version>-connector-versionless.zip   (classifier connector-versionless)
+  <artifactId>-<version>-release-manifest.json       (classifier release-manifest)
+
+verifyBundle checks the release-manifest's groupId/artifactId/version against
+the resolved coordinates and its zipSha256 against the zip's actual sha256, so
+the two must stay in sync. stageConnector then reads only
+META-INF/mule-artifact/extension-model.json from the zip and runs the bundled
+descriptor-gen to emit dsl.json + schema.xsd. (mule-core is always generated
+via `descriptor-gen core`, never fetched — it is not in this repo.)
+
+Layout (groupId org.mule.versionless.connectors, version 1.0.0):
+
+  mule-http-connector         zip 27693 bytes  sha256 6d560a8d3340...
+  mule-salesforce-connector   zip 8073 bytes   sha256 5687c156188f...
+  mule-twilio-connector       zip 46637 bytes  sha256 1bc805427578...
+
+Source of the extension models
+------------------------------
+Each zip's META-INF/mule-artifact/extension-model.json is the 2026-09-04
+extension model from the former exchange-stub/assets/<connector>-1.0.0.zip
+(the http EM is the known-good 367260-byte model). They are re-stamped into
+the PR-tip bundle layout (EM moved under META-INF/mule-artifact/, release
+manifest added). The 2026-09-04 EMs are used deliberately: the bundled
+Oct-18 descriptor-gen parses them cleanly, whereas current
+ship-descriptors-in-bundle EMs make it fail ("missing field description").
+This decouples the connector re-architecture from a descriptor-gen refresh.
+connector-metadata.json rides along to mirror the proven-good bundle exactly;
+the plugin reads only the extension model.
+
+The example-app declares only mule-http-connector; salesforce and twilio are
+bundled so apps that use them build offline too.
+
+----------------------------------------------------------------------
+Refreshing / adding a connector
+----------------------------------------------------------------------
+1. Obtain the connector's extension-model.json (from its published
+   connector-versionless bundle, or a known-good EM the bundled
+   descriptor-gen can parse).
+2. Zip it at META-INF/mule-artifact/extension-model.json (classifier
+   connector-versionless) under
+   connector-repo/org/mule/versionless/connectors/<artifactId>/<version>/.
+3. Write the matching <artifactId>-<version>-release-manifest.json next to it
+   with groupId/artifactId/version/classifier and the zip's real zipSha256
+   (shasum -a 256) and zipSize (wc -c). verifyBundle fails the build if either
+   is wrong.
+4. Declare it in the consuming app's project-manifest.json as
+   { "name": <extension-name>, "groupId": …, "artifactId": …, "version": … }.
+   BOTH halves are required: the plugin resolves the bundle by
+   groupId/artifactId/version at build time, and the runtime does a
+   case-sensitive "name" lookup (e.g. "HTTP") against the loaded connector
+   library at deploy time. The plugin ignores "name" but copies the manifest
+   into the jar untouched, so a missing/mis-cased name passes the build and
+   fails the deploy ("missing field `name`" / "app requires connectors not
+   installed on this host").
+5. Re-run the verify loop (build.sh) and confirm the connector is fetched
+   ("Fetching connector …") and its schemas stage into the jar.

@@ -1,0 +1,121 @@
+Bundled mule-maven-plugin modules — m2-plugin/
+(SNAPSHOT jars on no remote repo; setup.sh copies this tree into ~/.m2
+ so `mvn package` can resolve the versionless build path. This file
+ records where each jar came from.)
+
+All five modules share version 4.11.0-SNAPSHOT, built from the
+mule-maven-plugin repo, branch tzeree/versionless-switch-validation-on-build
+at commit 998925e5 ("Run the versionless switch validator as a build gate
+at the validate phase"). That branch is the switch-gate commit on top of the
+merged versionless-library-connectors PR tip (136fac75), so this whole bundle
+carries TWO capabilities the earlier (3cb29198) bundle lacked:
+
+  1. The switch-validation gate (mule:validate-switch at the validate phase;
+     SwitchValidationMojo). mvn package now resolves and runs the
+     versionless-validator — see m2-validator/ — and fails the build on a
+     non-switchable app before packaging.
+  2. The Maven-repo connector-resolution model. ProcessSourcesMojo resolves
+     each connector in project-manifest.json by groupId:artifactId:version
+     from a Maven repository (connectorRepositoryUrl / connectorRepositoryIds
+     / connectorVersionStrategy), reading a connector-versionless.zip plus a
+     release-manifest.json per connector. The old -DconnectorExchangeBase
+     file:// exchange-stub mechanism is GONE at this tip; build.sh now points
+     the plugin at the bundled file:// connector-repo/ (see that directory and
+     build.sh) with connectorVersionStrategy=PINNED.
+
+The versionless build path lives only in this unreleased SNAPSHOT, which is
+why the jars are vendored here. All five were rebuilt together from 998925e5
+(mvn -pl <module> -am install), so they are a matched set — do not mix with
+jars from an older commit.
+
+mule-maven-plugin        (REFRESHED — carries the switch gate)
+  version: 4.11.0-SNAPSHOT
+  jar:     org/mule/tools/maven/mule-maven-plugin/4.11.0-SNAPSHOT/mule-maven-plugin-4.11.0-SNAPSHOT.jar
+  sha256:  5e70dfdacbc6...   size: 103428 bytes
+  pom:     .../mule-maven-plugin-4.11.0-SNAPSHOT.pom  (3a68602dba77, 10949 bytes)
+  branch:  tzeree/versionless-switch-validation-on-build
+  commit:  998925e5
+  built:   2026-12-10
+  carries:
+    998925e5  Run the versionless switch validator as a build gate at the
+              validate phase. Adds SwitchValidationMojo (goal validate-switch,
+              defaultPhase VALIDATE), bound alongside mule:validate in the
+              shared MuleLifecycleMapping so BOTH mule-application and
+              mule-application-versionless gate on it. The mojo resolves
+              org.mule.tools.versionless:versionless-validator:0.0.1-SNAPSHOT
+              by GAV from the local repo, shells out to it
+              (java -jar … <projectRoot> --out <report> --profile strict
+              --maven-repo <localRepo>), and maps its exit code: 0 passes,
+              3 (blockers) and 1 (fail-closed) fail the build
+              (MojoFailureException), 2 and anything else are plugin defects.
+              No-ops for non-application packaging (policy/domain/jar).
+    plugin.xml now binds <goal>validate-switch</goal> at <phase>validate</phase>.
+  note:    Previous bundle shipped the 2026-09-04 mojo jar (783a66128dad,
+           88295 bytes), which had no switch goal. Refreshed to 998925e5.
+
+mule-packager            (REFRESHED — PR-tip connector resolution)
+  version: 4.11.0-SNAPSHOT
+  jar:     org/mule/tools/maven/mule-packager/4.11.0-SNAPSHOT/mule-packager-4.11.0-SNAPSHOT.jar
+  sha256:  0e1fdfd792a4...   size: 272662 bytes
+  pom:     .../mule-packager-4.11.0-SNAPSHOT.pom  (152edaba1abe, 5828 bytes)
+  branch:  tzeree/versionless-switch-validation-on-build
+  commit:  998925e5  (PR-tip; carries the connector-resolution model below)
+  built:   2026-12-10
+  carries:
+    Maven-repo connector resolution (ConnectorSchemaResolver,
+    MavenRepositoryBundleSource, FallbackConnectorBundleSource,
+    ConnectorVersionStrategy). A connector is identified by
+    groupId:artifactId[:version]; fetch reads the connector-versionless.zip
+    AND a release-manifest.json, verifyBundle checks the manifest's
+    groupId/artifactId/version and zipSha256 against the resolved zip, and
+    stageConnector reads only META-INF/mule-artifact/extension-model.json
+    from the zip, then runs descriptor-gen to emit dsl.json + schema.xsd.
+    Plus the earlier API-spec repository/<uuid> install (d4240d0f) and the
+    resources-at-jar-root fix (01aec737, @W-24417585), both merged in below
+    this tip.
+  note:    Previous bundle shipped 66b8ce58399b (217584 bytes, commit
+           3cb29198), which still used the -DconnectorExchangeBase
+           exchange-stub mechanism. Refreshed to the PR tip.
+
+mule-classloader-model   (REFRESHED — matched set)
+  version: 4.11.0-SNAPSHOT
+  jar:     .../mule-classloader-model/4.11.0-SNAPSHOT/mule-classloader-model-4.11.0-SNAPSHOT.jar
+  sha256:  2d3aeb7d1640...   size: 26644 bytes
+  pom:     .../mule-classloader-model-4.11.0-SNAPSHOT.pom  (ca2d911eb90d, 5348 bytes)
+  commit:  998925e5   built: 2026-12-10
+
+mule-deployer            (REFRESHED — matched set)
+  version: 4.11.0-SNAPSHOT
+  jar:     .../mule-deployer/4.11.0-SNAPSHOT/mule-deployer-4.11.0-SNAPSHOT.jar
+  sha256:  5f745f80c969...   size: 238165 bytes
+  pom:     .../mule-deployer-4.11.0-SNAPSHOT.pom  (cb18953d7f46, 8274 bytes)
+  commit:  998925e5   built: 2026-12-10
+  note:    This is the main jar (238165 bytes), NOT the -sources jar
+           (155597 bytes) the reactor also produces. Copy *.jar excluding
+           -sources.jar when refreshing.
+
+mule-artifact-tools      (REFRESHED — pom only)
+  version: 4.11.0-SNAPSHOT
+  pom:     .../mule-artifact-tools/4.11.0-SNAPSHOT/mule-artifact-tools-4.11.0-SNAPSHOT.pom
+  sha256:  92de2265c473...   size: 33595 bytes
+  commit:  998925e5   built: 2026-12-10  (reactor parent pom; no jar)
+
+----------------------------------------------------------------------
+Refreshing a module
+----------------------------------------------------------------------
+1. In the mule-maven-plugin checkout, on branch
+   tzeree/versionless-switch-validation-on-build (or its successor once the
+   PR merges to master), build the module:
+     mvn -q -pl <module> -am install -DskipTests
+   (install, not just package — setup.sh resolves these from ~/.m2.)
+2. Copy the produced jar/pom over the one here, preserving the
+   org/mule/tools/maven/<module>/4.11.0-SNAPSHOT/ path. For mule-deployer,
+   copy the main jar, not -sources.jar.
+3. Re-run the build-run-versionless-app verify loop (setup.sh -> build the
+   bundled example-app) before committing. Confirm BOTH: the switch gate
+   runs at validate (log shows "Validating versionless switchability") AND
+   the full build succeeds offline with artifact.ast + connector-schemas in
+   the jar.
+4. Update this file: sha256 (shasum -a 256 | cut -c1-12), size, branch,
+   commit (git rev-parse HEAD), build date, and — for a behavioural change —
+   the carries: block.

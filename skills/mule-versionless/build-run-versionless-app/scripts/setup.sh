@@ -33,6 +33,21 @@ for module in mule-artifact-tools mule-classloader-model mule-deployer mule-pack
   echo "    installed ${module}"
 done
 
+# The switch validator is resolved by GAV from ~/.m2 (SwitchValidationMojo, bound at the
+# validate phase). It is published to no remote repo the skill can reach offline, so the
+# bundled fat jar is installed here under its default coordinates.
+VALIDATOR_SRC="${SKILL_DIR}/m2-validator/org/mule/tools/versionless/versionless-validator/0.0.1-SNAPSHOT"
+VALIDATOR_DST="${M2_REPO}/org/mule/tools/versionless/versionless-validator/0.0.1-SNAPSHOT"
+echo "==> Installing versionless-validator 0.0.1-SNAPSHOT into ${VALIDATOR_DST}"
+if [ ! -d "${VALIDATOR_SRC}" ]; then
+  echo "ERROR: bundled validator missing: ${VALIDATOR_SRC}" >&2
+  exit 1
+fi
+mkdir -p "${VALIDATOR_DST}"
+cp "${VALIDATOR_SRC}"/*.jar "${VALIDATOR_DST}/"
+cp "${VALIDATOR_SRC}"/*.pom "${VALIDATOR_DST}/"
+echo "    installed versionless-validator"
+
 # Detect the host platform and confirm a matching binary set is bundled.
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m)"

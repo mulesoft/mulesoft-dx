@@ -1,0 +1,48 @@
+Bundled versionless switch validator — m2-validator/
+(A SNAPSHOT jar on no remote repo the skill can reach offline; setup.sh
+ copies this tree into ~/.m2 so mule:validate-switch can resolve it by GAV.)
+
+The switch gate (SwitchValidationMojo, bound at the validate phase — see
+m2-plugin/PROVENANCE.txt) resolves this validator by its default coordinates:
+
+  groupId:    org.mule.tools.versionless
+  artifactId: versionless-validator
+  version:    0.0.1-SNAPSHOT
+
+and shells out to it (java -jar … <projectRoot> --out <report> --profile
+strict --maven-repo <localRepo>). Exit 0 passes the build; exit 3 (blockers)
+and 1 (fail-closed) fail it; 2 and anything else are plugin defects.
+
+versionless-validator
+  version:  0.0.1-SNAPSHOT
+  jar:      org/mule/tools/versionless/versionless-validator/0.0.1-SNAPSHOT/versionless-validator-0.0.1-SNAPSHOT.jar
+  sha256:   d6366bc2a3ac...   size: 12311417 bytes
+  Main-Class: org.mule.versionless.validator.Main   (tool reports version 0.1.0)
+  kind:     self-contained JDK 17+ fat jar (all deps shaded in; no transitive
+            dependencies, which is why the bundled .pom declares none).
+  source:   mule-versionless repo, tools/versionless-validator; the authoritative
+            validator master CI publishes over a fixed 0.0.1-SNAPSHOT (see the
+            SwitchValidationMojo switchValidatorVersion default).
+  built:    2026-12-10
+
+  pom:      .../versionless-validator-0.0.1-SNAPSHOT.pom   (minimal, hand-written)
+  note:     The .pom shipped by the fat-jar build is NOT the validator's own —
+            it is a shaded dependency's pom (gson's) that leaked out of the
+            jar's META-INF/maven tree. A dependency-free minimal pom declaring
+            the correct GAV is vendored here instead, so `mvn` resolves the jar
+            cleanly. If you refresh the jar, keep this hand-written pom (only
+            bump <version> if the jar's version changes).
+
+----------------------------------------------------------------------
+Refreshing the validator
+----------------------------------------------------------------------
+1. Build the fat jar in the mule-versionless checkout
+   (tools/versionless-validator), or pull it from the internal Nexus
+   build-snapshots publish.
+2. Copy the jar over the one here, preserving the
+   org/mule/tools/versionless/versionless-validator/0.0.1-SNAPSHOT/ path.
+   Do NOT copy the jar's bundled pom — keep the minimal pom here.
+3. Re-run the verify loop (setup.sh -> build.sh on the example-app) and
+   confirm the switch gate runs (log: "Validating versionless switchability")
+   and passes for the clean app.
+4. Update this file: sha256 (shasum -a 256 | cut -c1-12), size, build date.

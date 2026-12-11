@@ -7,8 +7,9 @@
 # Part of build-run-versionless-app skill.
 #
 # Package a versionless Mule app: `mvn package` drives the bundled descriptor-gen +
-# mule-ast binaries and the bundled connector exchange stub, producing a
-# *-mule-application-versionless.jar with META-INF/mule-artifact/artifact.ast inside.
+# mule-ast binaries and resolves connector bundles from the bundled file:// connector
+# repo, producing a *-mule-application-versionless.jar with
+# META-INF/mule-artifact/artifact.ast inside.
 #
 # Usage: scripts/build.sh <project-dir>
 #   <project-dir>  a versionless Mule app root (pom.xml with
@@ -26,22 +27,28 @@ fi
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m)"; case "${arch}" in arm64|aarch64) arch="arm64";; x86_64|amd64) arch="x86_64";; esac
 BIN_DIR="${SKILL_DIR}/bin/${os}-${arch}"
-EXCHANGE="${SKILL_DIR}/exchange-stub"
+CONNECTOR_REPO="${SKILL_DIR}/connector-repo"
 
 for bin in descriptor-gen mule-ast; do
   [ -x "${BIN_DIR}/${bin}" ] || { echo "ERROR: ${BIN_DIR}/${bin} missing — run scripts/setup.sh first." >&2; exit 1; }
 done
+[ -d "${CONNECTOR_REPO}" ] || { echo "ERROR: ${CONNECTOR_REPO} missing — connector bundles not bundled." >&2; exit 1; }
 
 echo "==> Packaging ${PROJECT_DIR}"
-echo "    binaries:     ${BIN_DIR}"
-echo "    exchange stub: file://${EXCHANGE}"
+echo "    binaries:       ${BIN_DIR}"
+echo "    connector repo: file://${CONNECTOR_REPO}"
 
-# The plugin resolves the two build-time CLIs by absolute path (-D) and fetches connector
-# extension-model.json from the bundled file:// exchange stub — no PATH mutation, no network.
+# The plugin resolves the two build-time CLIs by absolute path (-D), and resolves each
+# connector declared in project-manifest.json (its groupId:artifactId:version) as a Maven
+# artifact from the bundled file:// connector repo. PINNED: the manifest pins every version,
+# so no version listing is needed — the resolve goes straight to the pinned coordinates.
+# file:// is local disk; do NOT pass -o (offline mode blocks file:// repos never downloaded).
 ( cd "${PROJECT_DIR}" && mvn clean package \
     -DdescriptorGenBinary="${BIN_DIR}/descriptor-gen" \
     -DmuleAstBinary="${BIN_DIR}/mule-ast" \
-    -DconnectorExchangeBase="file://${EXCHANGE}" )
+    -DconnectorRepositoryUrl="file://${CONNECTOR_REPO}" \
+    -DconnectorRepositoryIds="versionless-connectors" \
+    -DconnectorVersionStrategy="PINNED" )
 
 JAR="$(ls -1 "${PROJECT_DIR}"/target/*-mule-application-versionless.jar 2>/dev/null | head -1 || true)"
 if [ -z "${JAR}" ]; then

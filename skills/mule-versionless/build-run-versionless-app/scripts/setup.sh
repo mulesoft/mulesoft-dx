@@ -44,14 +44,12 @@ BIN_DIR="${SKILL_DIR}/bin/${os}-${arch}"
 
 # How to obtain binaries for a platform whose bin/ is missing or incomplete. Two routes,
 # both owned by the update-runtime-binaries skill — setup.sh only verifies, never fetches
-# (one owner for "populate bin/"). The Nexus route pulls published build tools without a
-# local toolchain; on a non-linux-amd64 host its ZIP carries only mule-ast + descriptor-gen
-# (mule-server + connectors ship solely in the linux-amd64 host ZIP, so they still need a
-# local build there).
+# (one owner for "populate bin/"). The Nexus route pulls a published, self-contained
+# per-classifier ZIP (mule-ast, mule-server and connectors) with no
+# local toolchain; the local-build route compiles them from a mule-versionless checkout.
 howto_get_binaries() {
   echo "       Populate this platform's bin/ with the update-runtime-binaries skill:" >&2
-  echo "         - from published Nexus artifacts: update-binaries.sh --from-nexus <version>" >&2
-  echo "           (non-linux-amd64 hosts get mule-ast + descriptor-gen only), or" >&2
+  echo "         - from published Nexus artifacts: update-binaries.sh --from-nexus <version>, or" >&2
   echo "         - from a local mule-versionless checkout: update-binaries.sh --mule-repo <path>" >&2
   echo "       See SKILL.md 'Unsupported platform'." >&2
 }
@@ -63,7 +61,7 @@ if [ ! -d "${BIN_DIR}" ]; then
   howto_get_binaries
   exit 1
 fi
-for bin in descriptor-gen mule-ast mule-server; do
+for bin in mule-ast mule-server; do
   if [ ! -x "${BIN_DIR}/${bin}" ]; then
     echo "ERROR: missing or non-executable binary: ${BIN_DIR}/${bin}" >&2
     howto_get_binaries
@@ -83,11 +81,12 @@ if [ ! -d "${CONNECTOR_DIR}" ] || [ -z "$(ls -A "${CONNECTOR_DIR}" 2>/dev/null)"
   echo "         See SKILL.md 'Unsupported platform'." >&2
 fi
 
-# descriptor-gen core needs no input — the cheapest end-to-end proof a binary runs on this host.
-smoke="$(mktemp -d)"
-trap 'rm -rf "${smoke}"' EXIT
-if ! "${BIN_DIR}/descriptor-gen" core --out-dir "${smoke}" >/dev/null 2>&1; then
-  echo "ERROR: '${BIN_DIR}/descriptor-gen' failed to run on this host." >&2
+# mule-ast --help reads no project — the cheapest proof the binary matches this host's OS/arch.
+# A wrong-arch binary fails to exec (126/127); a benign CLI quirk (it ran, exited non-zero) passes.
+ast_rc=0
+"${BIN_DIR}/mule-ast" --help >/dev/null 2>&1 || ast_rc=$?
+if [ "${ast_rc}" -eq 126 ] || [ "${ast_rc}" -eq 127 ]; then
+  echo "ERROR: '${BIN_DIR}/mule-ast' could not execute on this host (exit ${ast_rc})." >&2
   echo "       Likely an OS/arch mismatch — refresh this platform's binaries:" >&2
   howto_get_binaries
   exit 1

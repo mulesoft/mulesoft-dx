@@ -6,9 +6,13 @@
 #
 # Part of build-run-versionless-app skill.
 #
-# Package a versionless Mule app: `mvn package` drives the bundled descriptor-gen +
-# mule-ast binaries and the bundled connector exchange stub, producing a
-# *-mule-application-versionless.jar with META-INF/mule-artifact/artifact.ast inside.
+# Package a versionless Mule app: `mvn package` drives the bundled mule-ast binary and pulls
+# connector schemas from internal Nexus (build-snapshots), producing a
+# *-mule-application-versionless.jar with META-INF/mule-artifact/artifact.ast inside. There is
+# no build-time schema generation: each connector bundle ships its own pre-generated dsl.json +
+# schema.xsd, which the plugin stages verbatim (a bundle missing them fails the build). Requires
+# VPN + NEXUS_USERNAME / NEXUS_PASSWORD — nothing connector-related is checked in; the bundle
+# (extension-model.json + dsl.json + schema.xsd + release-manifest) is fetched from Nexus.
 #
 # Usage: scripts/build.sh [--stage] <project-dir>
 #   <project-dir>  a versionless Mule app root (pom.xml with
@@ -52,22 +56,47 @@ fi
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m)"; case "${arch}" in arm64|aarch64) arch="arm64";; x86_64|amd64) arch="x86_64";; esac
 BIN_DIR="${SKILL_DIR}/bin/${os}-${arch}"
-EXCHANGE="${SKILL_DIR}/exchange-stub"
+SETTINGS="${SKILL_DIR}/connector-settings.xml"
 
-for bin in descriptor-gen mule-ast; do
-  [ -x "${BIN_DIR}/${bin}" ] || { echo "ERROR: ${BIN_DIR}/${bin} missing — run scripts/setup.sh first." >&2; exit 1; }
-done
+# Connector pull from internal Nexus. All overridable via env. The repo id MUST match the
+# <server> id in connector-settings.xml — that is how Maven applies the credentials.
+CONNECTOR_REPO_ID="${CONNECTOR_REPO_ID:-build-snapshots}"
+CONNECTOR_REPO_URL="${CONNECTOR_REPO_URL:-https://nexus-proxy.repo.local.sfdc.net/nexus/content/repositories/snapshots}"
+CONNECTOR_VERSION_STRATEGY="${CONNECTOR_VERSION_STRATEGY:-LATEST_SNAPSHOT}"
+# Versionless connectors have no mainline SNAPSHOT line yet — every published version is a
+# feature branch. Narrow LATEST_SNAPSHOT to one known-good publishing line (the one that ships
+# pre-generated dsl.json + schema.xsd inside each bundle) so a build is reproducible. Override
+# as the blessed line moves; set empty to take the newest bundle across all branches.
+CONNECTOR_SNAPSHOT_FILTER="${CONNECTOR_SNAPSHOT_FILTER:-ship-descriptors-in-bundle}"
+
+[ -x "${BIN_DIR}/mule-ast" ] || { echo "ERROR: ${BIN_DIR}/mule-ast missing — run scripts/setup.sh first." >&2; exit 1; }
+
+[ -f "${SETTINGS}" ] || { echo "ERROR: ${SETTINGS} missing (connector Nexus settings)." >&2; exit 1; }
+if [ -z "${NEXUS_USERNAME:-}" ] || [ -z "${NEXUS_PASSWORD:-}" ]; then
+  echo "ERROR: NEXUS_USERNAME / NEXUS_PASSWORD must be set to pull connectors from Nexus (VPN required)." >&2
+  exit 1
+fi
 
 echo "==> Packaging ${PROJECT_DIR}"
-echo "    binaries:     ${BIN_DIR}"
-echo "    exchange stub: file://${EXCHANGE}"
+echo "    binaries:       ${BIN_DIR}"
+echo "    connector repo: ${CONNECTOR_REPO_URL} [${CONNECTOR_VERSION_STRATEGY}${CONNECTOR_SNAPSHOT_FILTER:+ filter=${CONNECTOR_SNAPSHOT_FILTER}}]"
 
-# The plugin resolves the two build-time CLIs by absolute path (-D) and fetches connector
-# extension-model.json from the bundled file:// exchange stub — no PATH mutation, no network.
-( cd "${PROJECT_DIR}" && mvn clean package \
-    -DdescriptorGenBinary="${BIN_DIR}/descriptor-gen" \
-    -DmuleAstBinary="${BIN_DIR}/mule-ast" \
-    -DconnectorExchangeBase="file://${EXCHANGE}" )
+# The plugin resolves the mule-ast CLI by absolute path (-D) and pulls connector bundles
+# (extension-model.json + dsl.json + schema.xsd + release-manifest, verifyBundle-checked) from
+# internal Nexus via the real-pull resolver, staging the shipped dsl.json + schema.xsd verbatim
+# (no generation). Credentials come from connector-settings.xml (env-interpolated), which
+# carries no external:* mirror so the repo URL is hit directly. No PATH mutation.
+MVN_ARGS=(
+  -s "${SETTINGS}"
+  -DmuleAstBinary="${BIN_DIR}/mule-ast"
+  -DconnectorRepositoryIds="${CONNECTOR_REPO_ID}"
+  -DconnectorRepositoryUrl="${CONNECTOR_REPO_URL}"
+  -DconnectorVersionStrategy="${CONNECTOR_VERSION_STRATEGY}"
+)
+if [ -n "${CONNECTOR_SNAPSHOT_FILTER}" ]; then
+  MVN_ARGS+=( -DconnectorSnapshotFilter="${CONNECTOR_SNAPSHOT_FILTER}" )
+fi
+( cd "${PROJECT_DIR}" && mvn clean package "${MVN_ARGS[@]}" )
 
 JAR="$(ls -1 "${PROJECT_DIR}"/target/*-mule-application-versionless.jar 2>/dev/null | head -1 || true)"
 if [ -z "${JAR}" ]; then

@@ -315,8 +315,8 @@ Rebuild with `build.sh` and confirm the `✓` line.
 **Deploy `400`, `app requires connectors not installed on this host: <name>`:** the
 runtime could not load a connector the app's `project-manifest.json` declares. Either
 (a) the connector library is missing from `bin/<os>-<arch>/connectors/` — rebuild it
-per [Unsupported platform](#unsupported-platform) or run **skill
-update-runtime-binaries**; (b) the manifest `artifactId` does not match the connector
+per [Unsupported platform](#unsupported-platform) or run the
+`update-runtime-binaries` runbook (not yet published); (b) the manifest `artifactId` does not match the connector
 coordinate the runtime resolves against — it must be the connector's Maven artifactId
 exactly as the switch wrote it (e.g. `mule-http-connector`), not hand-altered — see
 Rule 5; or (c) the connector library and `mule-server` were built from
@@ -381,9 +381,9 @@ cargo build --offline --release -p mule_connector_http   # -> target/release/lib
 
 > **`descriptor-gen` is not on `master`** — build it from
 > `feat/versionless-descriptor-generation`; `mule-ast` and `mule-server` come from
-> `master`. Full runbook: **skill update-runtime-binaries**.
+> `master`. Full runbook: the `update-runtime-binaries` runbook (not yet published).
 
-> **Prefer the automated path:** **skill update-runtime-binaries** does this whole
+> **Prefer the automated path:** the `update-runtime-binaries` runbook (not yet published) does this whole
 > runbook in one self-contained run (builds from the right branches, backs up,
 > swaps into this skill's `bin/`, writes provenance, and verifies end-to-end). Use
 > it instead of the manual `cargo` steps above whenever you have a
@@ -393,7 +393,7 @@ Re-run `setup.sh`; its smoke test will confirm the new binaries run.
 
 ## Related Skills
 
-- **skill update-runtime-binaries**: rebuild and refresh the native binaries (`descriptor-gen`, `mule-ast`, `mule-server`) this skill ships in `bin/` — use it when they're stale or missing for your platform.
+- **`update-runtime-binaries` runbook (not yet published)**: rebuild and refresh the native binaries (`descriptor-gen`, `mule-ast`, `mule-server`) this skill ships in `bin/` — use it when they're stale or missing for your platform.
 - **skill switch-classic-mule-to-versionless**: convert a classic Mule app to versionless (writes `project-manifest.json`, moves connectors) — run it *before* this skill if the app is still classic.
 - **skill upgrade-mule-app**: upgrade connector/runtime versions and Java compatibility.
 - **skill build-mule-integration**: scaffold a new Mule integration from scratch.

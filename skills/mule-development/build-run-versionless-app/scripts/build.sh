@@ -64,6 +64,11 @@ echo "    exchange stub: file://${EXCHANGE}"
 
 # The plugin resolves the two build-time CLIs by absolute path (-D) and fetches connector
 # extension-model.json from the bundled file:// exchange stub — no PATH mutation, no network.
+# TODO: -DconnectorExchangeBase and exchange-stub/ only work with the bundled 4.11.0-SNAPSHOT plugin. The released
+# plugin (mule-maven-plugin PR #1107) ignores this flag and resolves connectors as Maven artifacts
+# (org.mule.versionless.connectors:<artifactId>, classifiers connector-versionless + release-manifest) from
+# -DconnectorRepositoryIds (default anypoint-exchange-v3). Switch to that, and remove exchange-stub/, once
+# mule-maven-plugin 4.11.0 is on public Nexus and the connector bundles are published.
 ( cd "${PROJECT_DIR}" && mvn clean package \
     -DdescriptorGenBinary="${BIN_DIR}/descriptor-gen" \
     -DmuleAstBinary="${BIN_DIR}/mule-ast" \

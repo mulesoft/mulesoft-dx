@@ -6,77 +6,87 @@
 #
 # Part of build-run-versionless-app skill.
 #
-# Make mule-maven-plugin (which carries the versionless package + validator jars) resolvable by
-# Maven, then verify the bundled native binaries can run. Idempotent.
+# Make mule-maven-plugin resolvable by Maven, then verify the bundled native binaries can run. Idempotent.
 #
-# Resolution order for org.mule.tools.maven:mule-maven-plugin:${MULE_MAVEN_PLUGIN_VERSION}:
-#   1. MULE_MAVEN_PLUGIN_LOCAL_DIR  - a local plugin checkout/build; installed into ~/.m2
-#   2. already in ~/.m2             - nothing to do (e.g. a prior local `mvn install`)
-#   3. public Nexus                 - fetched from repository.mulesoft.org
-#   4. bundled m2-plugin/ copy      - offline fallback, only for the bundled 4.11.0-SNAPSHOT
+# mule-maven-plugin is one artifact: its modules (mule-packager, which builds the versionless package,
+# mule-classloader-model, mule-deployer, mule-artifact-tools) are released with it under the same version and
+# arrive as its transitive dependencies. The switch validator is a separate artifact
+# (org.mule.tools.versionless:versionless-validator) fetched by the validate-versionless-switch skill.
+#
+# Resolution for org.mule.tools.maven:mule-maven-plugin:${MULE_MAVEN_PLUGIN_VERSION}:
+#   MULE_MAVEN_PLUGIN_LOCAL_DIR set  - `mvn install` that plugin checkout into ~/.m2
+#   a release version (x.y.z)        - fetched from public MuleSoft Nexus (reused from ~/.m2 when present)
+#   4.11.0-SNAPSHOT                  - kept if already in ~/.m2, else the bundled m2-plugin/ copy (not on public Nexus)
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 M2_REPO="${HOME}/.m2/repository"
 PLUGIN_SRC="${SKILL_DIR}/m2-plugin/org/mule/tools/maven"
 PLUGIN_DST="${M2_REPO}/org/mule/tools/maven"
+# TODO: default to 4.11.0 once mule-maven-plugin 4.11.0 (mule-maven-plugin PR #1107) is released to public Nexus.
 VERSION="${MULE_MAVEN_PLUGIN_VERSION:-4.11.0-SNAPSHOT}"
-PUBLIC_REPO_BASE="https://repository.mulesoft.org/nexus/content/repositories"
-case "${VERSION}" in
-  *-SNAPSHOT) REMOTE_REPO="${PUBLIC_REPO_BASE}/snapshots" ;;
-  *)          REMOTE_REPO="${PUBLIC_REPO_BASE}/releases" ;;
-esac
+PUBLIC_RELEASES="https://repository.mulesoft.org/nexus/content/repositories/releases"
+BUNDLED_VERSION="4.11.0-SNAPSHOT"
 MODULES="mule-artifact-tools mule-classloader-model mule-deployer mule-packager mule-maven-plugin"
 
-plugin_in_m2() {
-  ls "${PLUGIN_DST}/mule-maven-plugin/${VERSION}"/mule-maven-plugin-*.jar >/dev/null 2>&1
+# TODO: remove install_bundled_plugin, m2-plugin/ and the SNAPSHOT branch below once mule-maven-plugin 4.11.0 is
+# on public Nexus; the release branch then covers every user.
+install_bundled_plugin() {
+  local module src dst f differs=0
+  if ls "${PLUGIN_DST}/mule-maven-plugin/${BUNDLED_VERSION}"/mule-maven-plugin-*.jar >/dev/null 2>&1; then
+    for module in ${MODULES}; do
+      for f in "${PLUGIN_SRC}/${module}/${BUNDLED_VERSION}"/*; do
+        cmp -s "${f}" "${PLUGIN_DST}/${module}/${BUNDLED_VERSION}/$(basename "${f}")" || differs=1
+      done
+    done
+    if [ "${differs}" -eq 1 ]; then
+      # Another build shares the SNAPSHOT label (e.g. a local `mvn install` of mule-maven-plugin PR #1107). It is
+      # kept: the bundled copy predates the groupId/artifactId manifest format and may be the older of the two.
+      echo "    a different ${BUNDLED_VERSION} is already in ${PLUGIN_DST}; keeping it (not the bundled copy)"
+      echo "    to use a specific build instead, set MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout>"
+    else
+      echo "    bundled ${BUNDLED_VERSION} already installed in ${PLUGIN_DST}"
+    fi
+    return
+  fi
+  for module in ${MODULES}; do
+    src="${PLUGIN_SRC}/${module}/${BUNDLED_VERSION}"
+    dst="${PLUGIN_DST}/${module}/${BUNDLED_VERSION}"
+    [ -d "${src}" ] || { echo "ERROR: bundled artifact missing: ${src}" >&2; exit 1; }
+    mkdir -p "${dst}"
+    cp "${src}"/*.jar "${dst}/" 2>/dev/null || true   # mule-artifact-tools is pom-only
+    cp "${src}"/*.pom "${dst}/"
+    echo "    installed ${module} (bundled)"
+  done
 }
 
 echo "==> Resolving mule-maven-plugin ${VERSION}"
+command -v mvn >/dev/null 2>&1 || { echo "ERROR: mvn not found on PATH (need Maven 3.8+)." >&2; exit 1; }
 if [ -n "${MULE_MAVEN_PLUGIN_LOCAL_DIR:-}" ]; then
   # Unpublished plugin: build the plugin checkout and install it into ~/.m2.
   echo "    installing local plugin build from ${MULE_MAVEN_PLUGIN_LOCAL_DIR}"
-  command -v mvn >/dev/null 2>&1 || { echo "ERROR: mvn not found on PATH." >&2; exit 1; }
   (cd "${MULE_MAVEN_PLUGIN_LOCAL_DIR}" && mvn -q -DskipTests install)
   echo "    installed local build into ${PLUGIN_DST}"
-elif plugin_in_m2; then
-  echo "    already present in ${PLUGIN_DST}"
+elif [ "${VERSION}" = "${BUNDLED_VERSION}" ]; then
+  echo "    ${VERSION} is not on public Nexus"
+  install_bundled_plugin
 else
-  command -v mvn >/dev/null 2>&1 || { echo "ERROR: mvn not found on PATH (need Maven 3.8+)." >&2; exit 1; }
-  echo "    fetching from public Nexus ${REMOTE_REPO}"
-  fetched=1
-  for module in ${MODULES}; do
-    if ! mvn -q org.apache.maven.plugins:maven-dependency-plugin:get \
-         -Dartifact="org.mule.tools.maven:${module}:${VERSION}:pom" \
-         -DremoteRepositories="mulesoft::default::${REMOTE_REPO}" >/dev/null 2>&1; then
-      fetched=0; break
-    fi
-    # mule-artifact-tools is pom-only; the others also have a jar.
-    if [ "${module}" != "mule-artifact-tools" ]; then
-      mvn -q org.apache.maven.plugins:maven-dependency-plugin:get \
-        -Dartifact="org.mule.tools.maven:${module}:${VERSION}:jar" \
-        -DremoteRepositories="mulesoft::default::${REMOTE_REPO}" >/dev/null 2>&1 || { fetched=0; break; }
-    fi
-    echo "    fetched ${module}"
-  done
-  if [ "${fetched}" -ne 1 ]; then
-    if [ "${VERSION}" = "4.11.0-SNAPSHOT" ] && [ -d "${PLUGIN_SRC}/mule-maven-plugin/${VERSION}" ]; then
-      echo "WARNING: ${VERSION} is not on public Nexus yet; using the bundled copy." >&2
-      for module in ${MODULES}; do
-        src="${PLUGIN_SRC}/${module}/${VERSION}"
-        dst="${PLUGIN_DST}/${module}/${VERSION}"
-        mkdir -p "${dst}"
-        cp "${src}"/*.jar "${dst}/" 2>/dev/null || true   # mule-artifact-tools is pom-only
-        cp "${src}"/*.pom "${dst}/"
-        echo "    installed ${module} (bundled)"
-      done
-    else
-      echo "ERROR: could not fetch mule-maven-plugin ${VERSION} from ${REMOTE_REPO}." >&2
-      echo "       Set MULE_MAVEN_PLUGIN_VERSION to a published version, or MULE_MAVEN_PLUGIN_LOCAL_DIR" >&2
-      echo "       to a local plugin checkout to install it into ~/.m2." >&2
-      exit 1
-    fi
+  case "${VERSION}" in
+    *-SNAPSHOT)
+      echo "ERROR: ${VERSION} is a snapshot, which public Nexus does not serve. Use a released version," >&2
+      echo "       ${BUNDLED_VERSION} (bundled), or MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout>." >&2
+      exit 1 ;;
+  esac
+  # One artifact: the plugin's modules come in as its transitive dependencies. A release already in
+  # ~/.m2 is reused without a download (releases are immutable).
+  if ! mvn -q org.apache.maven.plugins:maven-dependency-plugin:get \
+       -Dartifact="org.mule.tools.maven:mule-maven-plugin:${VERSION}" \
+       -DremoteRepositories="mulesoft-public::default::${PUBLIC_RELEASES}" >&2; then
+    echo "ERROR: could not fetch mule-maven-plugin ${VERSION} from ${PUBLIC_RELEASES}." >&2
+    echo "       Check that the version is released, or set MULE_MAVEN_PLUGIN_LOCAL_DIR to a plugin checkout." >&2
+    exit 1
   fi
+  echo "    resolved from public Nexus into ${PLUGIN_DST}"
 fi
 
 # Detect the host platform and confirm a matching binary set is bundled.
@@ -108,7 +118,7 @@ if [ ! -d "${CONNECTOR_DIR}" ] || [ -z "$(ls -A "${CONNECTOR_DIR}" 2>/dev/null)"
   echo "WARNING: no bundled runtime connectors in ${CONNECTOR_DIR}." >&2
   echo "         Apps that declare a connector (e.g. HTTP) will fail to deploy with" >&2
   echo "         'app requires connectors not installed on this host'. Rebuild them per" >&2
-  echo "         SKILL.md 'Unsupported platform', or use skill update-runtime-binaries." >&2
+  echo "         SKILL.md 'Unsupported platform'." >&2
 fi
 
 # descriptor-gen core needs no input — the cheapest end-to-end proof a binary runs on this host.

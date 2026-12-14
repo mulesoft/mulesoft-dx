@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the skill with the local claude CLI in headless mode on a Mule project, then prints what the agent did and the report.
 #   run-skill.sh <project-dir> [prompt]
-# Set VERSIONLESS_VALIDATOR_JAR to run a local validator jar, not the one from the mule-maven-plugin on public Nexus.
+# Set VERSIONLESS_VALIDATOR_JAR to run a local validator jar, not the versionless-validator release from public Nexus.
 # Exit codes: 0 the skill ran, 1 the agent did not invoke the skill, 2 usage.
 set -euo pipefail
 
@@ -39,8 +39,9 @@ echo "== transcript: $transcript"
 if [[ -n "${VERSIONLESS_VALIDATOR_JAR:-}" ]]; then
   echo "== validator: local $VERSIONLESS_VALIDATOR_JAR, built $(date -r "$VERSIONLESS_VALIDATOR_JAR" '+%Y-%m-%d %H:%M %Z')"
 else
-  jar="$(ls -t "$HOME"/.m2/repository/org/mule/tools/maven/mule-maven-plugin/*/mule-maven-plugin-*-validator.jar 2>/dev/null | head -1 || true)"
-  echo "== validator: ${jar:-none resolved yet} (from mule-maven-plugin ${MULE_MAVEN_PLUGIN_VERSION:-4.11.0-SNAPSHOT})"
+  # validate.sh caches the jar it ran as versionless-validator-<version>.jar (newest first).
+  jar="$(ls -t "${XDG_CACHE_HOME:-$HOME/.cache}"/mule-versionless/versionless-validator-*.jar 2>/dev/null | head -1 || true)"
+  echo "== validator: ${jar:-no cached jar}"
 fi
 
 jq -e "$tool_uses | select(.name==\"Skill\" and (.input.skill | endswith(\"validate-versionless-switch\")))" "$transcript" >/dev/null \

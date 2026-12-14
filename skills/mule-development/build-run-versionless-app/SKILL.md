@@ -61,9 +61,9 @@ integration → **skill build-mule-integration**.
 Given a versionless Mule project root (a `pom.xml` with
 `<packaging>mule-application-versionless</packaging>`), it:
 
-1. **Sets up** the local toolchain once: installs the bundled
-   `mule-maven-plugin:4.11.0-SNAPSHOT` into `~/.m2` and verifies the bundled
-   native binaries run on this host.
+1. **Sets up** the local toolchain once: makes `mule-maven-plugin` resolvable
+   in `~/.m2` (public Nexus for a release, the bundled copy for
+   `4.11.0-SNAPSHOT`) and verifies the bundled native binaries run on this host.
 2. **Builds** the app with `mvn package`, driving the bundled `descriptor-gen`
    (connector `dsl.json` + `schema.xsd`, and the baked mule-core descriptor) and
    `mule-ast` (the app's flow XML → `META-INF/mule-artifact/artifact.ast`), with
@@ -87,21 +87,36 @@ The three phases correspond to the three bundled scripts (`setup.sh`,
 | --- | --- | --- |
 | `bin/<os>-<arch>/{descriptor-gen,mule-ast,mule-server}` | native build + runtime binaries | the build and runtime cannot run without them; they are not on any package registry |
 | `bin/<os>-<arch>/connectors/*.dylib` (`.so` on Linux) | native runtime connector libraries (e.g. `libmule_connector_http`) | `mule-server` `dlopen`s connectors at deploy time from `MULE_CONNECTOR_DIR`; `deploy-run.sh` points that here. Without it, any app that declares a connector fails to deploy. Must be ABI-compatible with the bundled `mule-server` (build both from the same ref) |
-| `m2-plugin/org/mule/tools/maven/**` | `mule-maven-plugin:4.11.0-SNAPSHOT` (5 modules, jar+pom) | offline fallback until the plugin is on public Nexus (see "Where the plugin comes from") |
-| `exchange-stub/assets/{http,salesforce,twilio}-1.0.0.zip` | connector `extension-model.json` bundles | the build fetches connector schemas from here via `file://`; shipping the zips removes the go-runtime-sibling dependency |
+| `m2-plugin/org/mule/tools/maven/**` | `mule-maven-plugin:4.11.0-SNAPSHOT` (5 modules, jar+pom) | used only while 4.11.0 is not on public Nexus (see "Where the plugin comes from"). **TODO: remove** once 4.11.0 is released; see `m2-plugin/TODO.md` |
+| `exchange-stub/assets/{http,salesforce,twilio}-1.0.0.zip` | connector `extension-model.json` bundles | the build fetches connector schemas from here via `file://`; shipping the zips removes the go-runtime-sibling dependency. Works only with the bundled plugin. **TODO: remove** once the released plugin resolves connector bundles from Maven repositories |
 | `example-app/` | a ready-to-build versionless demo app | a self-contained target to prove the loop end-to-end |
 
 ### Where the plugin comes from
 
-The versionless build path (package jar and validator jar) lives in `mule-maven-plugin`.
-`setup.sh` makes `org.mule.tools.maven:mule-maven-plugin:${MULE_MAVEN_PLUGIN_VERSION}`
-(default `4.11.0-SNAPSHOT`) resolvable in `~/.m2`, in this order:
+The versionless build lives in one artifact, `org.mule.tools.maven:mule-maven-plugin`. Its
+modules (`mule-packager`, which builds the versionless package, plus `mule-classloader-model`,
+`mule-deployer` and `mule-artifact-tools`) are released with it under the same version and
+come in as its transitive dependencies. The switch validator is a separate artifact
+(`org.mule.tools.versionless:versionless-validator`), fetched by the
+**validate-versionless-switch** skill, not by this one.
 
-1. `MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout>`: **local plugin build**. Runs `mvn -DskipTests install`
-   there, so an unpublished build is used.
-2. Already in `~/.m2/repository/org/mule/tools/maven/` (for example from an earlier local install): kept.
-3. Public MuleSoft Nexus (`repository.mulesoft.org`, snapshots or releases by version).
-4. The bundled `m2-plugin/` copy, only when `4.11.0-SNAPSHOT` is not yet published.
+`setup.sh` makes `mule-maven-plugin:${MULE_MAVEN_PLUGIN_VERSION}` (default `4.11.0-SNAPSHOT`)
+resolvable in `~/.m2`:
+
+| Case | Source |
+| --- | --- |
+| `MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout>` | runs `mvn -DskipTests install` there (an unpublished build) |
+| a release version, e.g. `4.11.0` | public MuleSoft Nexus releases (`repository.mulesoft.org`); reused from `~/.m2` when present |
+| `4.11.0-SNAPSHOT` (default) | kept if `~/.m2` already has it (for example a local install of a plugin feature branch); otherwise the bundled `m2-plugin/` copy |
+
+The bundled copy dates from 2026-09-03 and predates the `groupId`/`artifactId`
+`project-manifest.json` format: it rejects a manifest whose connector entries have no `name`.
+Newer plugin builds (mule-maven-plugin PR #1107) accept that format but resolve connectors from
+Maven repositories (`-DconnectorRepositoryIds`, default `anypoint-exchange-v3`) and ignore the
+exchange stub.
+
+> **TODO:** once `mule-maven-plugin` 4.11.0 is on public Nexus, make it the default, delete
+> `m2-plugin/` and the snapshot branch in `setup.sh` (see `m2-plugin/TODO.md`).
 
 It writes only under `~/.m2/repository/org/mule/tools/maven/` and is idempotent.
 
@@ -125,7 +140,7 @@ location, so they work from any CWD.
 
 | Script | Purpose |
 | --- | --- |
-| `scripts/setup.sh` | Fetch the plugin from public Nexus (or a local plugin build) into `~/.m2`; verify binaries + toolchain. Run once per machine. |
+| `scripts/setup.sh` | Make the plugin resolvable in `~/.m2` (public Nexus, the bundled copy, or a local plugin build); verify binaries + toolchain. Run once per machine. |
 | `scripts/build.sh [--stage] <project-dir>` | `mvn clean package` with the bundled binaries + exchange stub. Produces the versionless jar. Builds `<project-dir>` as-is by default. Pass `--stage` to build the staged tree at `<project-dir>/target/versionless-staging/` (written by the **switch-classic-mule-to-versionless** skill with its own `--stage`); pointing it at the staging dir itself builds it directly. |
 | `scripts/deploy-run.sh {start\|stop\|deploy <jar> [name]\|run <path> [body]\|list\|undeploy <app>}` | Drive the bundled runtime. `deploy` sends the app name. `run` sends the `x-muleversionless-appname` header. |
 
@@ -300,7 +315,17 @@ classic app; this skill does not build it. Use
 
 **Build fails resolving `mule-maven-plugin:4.11.0-SNAPSHOT`:** `setup.sh` was not
 run (or ran against a different `~/.m2`). Re-run `scripts/setup.sh` and confirm
-it prints "installed mule-maven-plugin".
+it prints the bundled copy as installed.
+
+**Build fails: `None of the connector repositories [anypoint-exchange-v3] lists any version of
+org.mule.versionless.connectors:<connector>`:** `~/.m2` holds a newer `4.11.0-SNAPSHOT` plugin that
+resolves connector bundles from Maven repositories and ignores the exchange stub, and no released
+bundle exists yet. For a development build against CI snapshots (needs internal repo credentials), add
+`-DconnectorRepositoryIds=mule-ci-snapshots -DconnectorVersionStrategy=LATEST_SNAPSHOT`.
+
+**Build fails: `project-manifest.json contains a connector entry with no 'name'`:** the bundled plugin
+is older than the current manifest format. Install a current plugin build with
+`MULE_MAVEN_PLUGIN_LOCAL_DIR=<mule-maven-plugin checkout> scripts/setup.sh`.
 
 **Build fails: `Cannot run program "…/descriptor-gen"` or `mule-ast`:** the
 binary for this OS/arch is missing or not executable. See

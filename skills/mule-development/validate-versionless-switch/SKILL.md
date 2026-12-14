@@ -17,9 +17,8 @@ compatibility: >
   Requires a JDK 17+ (found through JAVA_HOME, a standard install root, or PATH) and
   a Mule 4 project root (a dir with pom.xml and src/main/mule) or a packaged
   *-mule-application.jar. One portable jar; no
-  per-OS binaries. Each run checks the internal Nexus for the latest master jar
-  (~12 MB, downloaded when new); it needs NEXUS_USERNAME and NEXUS_PASSWORD (or a
-  ~/.netrc entry).
+  per-OS binaries. Each run resolves the validator jar from the mule-maven-plugin on
+  the public MuleSoft Nexus (needs Maven and network access; no credentials).
 allowed-tools: Bash Read
 metadata:
   author: mule-versionless
@@ -91,14 +90,22 @@ exit code follow the selected profile.
 | --- | --- |
 | `scripts/validate.sh` | finds a JDK 17+, gets the latest jar and runs it |
 
-The jar is not in the skill folder. Each master build of mule-versionless publishes
-it to the internal Nexus as
-`org.mule.tools.versionless:versionless-validator:0.0.1-SNAPSHOT`. On each run,
-`validate.sh` reads the snapshot metadata. When master published a new build, it
-downloads the jar (~12 MB), checks it against the `.sha256` file from Nexus, and keeps
-only that jar in `~/.cache/mule-versionless/` (or `$XDG_CACHE_HOME/mule-versionless/`).
-When Nexus is not reachable, it uses the cached jar and prints a warning. To use a
-different jar, set `VERSIONLESS_VALIDATOR_JAR`.
+The jar is not in the skill folder. It ships with `mule-maven-plugin` (artifact
+`org.mule.tools.maven:mule-maven-plugin`, classifier `validator`) on the public MuleSoft Nexus
+(`repository.mulesoft.org`, snapshots or releases by version). On each run, `validate.sh`
+resolves it with `mvn dependency:get` into `~/.m2` (no credentials or VPN needed) and runs it.
+
+Environment overrides:
+
+| Variable | Effect |
+| --- | --- |
+| `MULE_MAVEN_PLUGIN_VERSION` | plugin version to fetch (default `4.11.0-SNAPSHOT`) |
+| `VALIDATOR_CLASSIFIER` | jar classifier (default `validator`) |
+| `VERSIONLESS_VALIDATOR_JAR` | run this local jar and skip Nexus |
+
+**Unpublished plugin build.** To test an unpublished plugin build, run `mvn -DskipTests install` in the
+plugin checkout. The validator jar lands in `~/.m2` and `validate.sh` uses it. Or point
+`VERSIONLESS_VALIDATOR_JAR` at the jar.
 
 ## Workflow
 
@@ -171,10 +178,9 @@ switch-classic-mule-to-versionless.
 
 ## Troubleshooting
 
-**`could not read` or `could not download`:** the internal Nexus needs
-credentials. Set `NEXUS_USERNAME` and `NEXUS_PASSWORD` (or add a `~/.netrc` entry for
-`nexus-proxy.repo.local.sfdc.net`), and check the VPN. Or set
-`VERSIONLESS_VALIDATOR_JAR` to a local jar.
+**`could not resolve ...:jar:validator`:** the plugin version is not published to public
+Nexus yet, or there is no network. Set `MULE_MAVEN_PLUGIN_VERSION` to a published version, run
+`mvn install` on a local plugin build, or set `VERSIONLESS_VALIDATOR_JAR`.
 
 **`does not match its .sha256`:** the download is damaged, or a master build was
 publishing at the same time. Run again.

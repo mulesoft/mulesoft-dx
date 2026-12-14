@@ -6,32 +6,78 @@
 #
 # Part of build-run-versionless-app skill.
 #
-# Install the bundled mule-maven-plugin snapshot into the local ~/.m2 and verify the
-# bundled native binaries can run. Idempotent: re-running overwrites the same coordinates.
+# Make mule-maven-plugin (which carries the versionless package + validator jars) resolvable by
+# Maven, then verify the bundled native binaries can run. Idempotent.
 #
-# The versionless build needs mule-maven-plugin:4.11.0-SNAPSHOT, which is published to no
-# remote repo (see SKILL.md "Why bundle the plugin"). This copies the bundled jar+pom set
-# into the user's repository so `mvn package` resolves it locally.
+# Resolution order for org.mule.tools.maven:mule-maven-plugin:${MULE_MAVEN_PLUGIN_VERSION}:
+#   1. MULE_MAVEN_PLUGIN_LOCAL_DIR  - a local plugin checkout/build; installed into ~/.m2
+#   2. already in ~/.m2             - nothing to do (e.g. a prior local `mvn install`)
+#   3. public Nexus                 - fetched from repository.mulesoft.org
+#   4. bundled m2-plugin/ copy      - offline fallback, only for the bundled 4.11.0-SNAPSHOT
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 M2_REPO="${HOME}/.m2/repository"
 PLUGIN_SRC="${SKILL_DIR}/m2-plugin/org/mule/tools/maven"
 PLUGIN_DST="${M2_REPO}/org/mule/tools/maven"
+VERSION="${MULE_MAVEN_PLUGIN_VERSION:-4.11.0-SNAPSHOT}"
+PUBLIC_REPO_BASE="https://repository.mulesoft.org/nexus/content/repositories"
+case "${VERSION}" in
+  *-SNAPSHOT) REMOTE_REPO="${PUBLIC_REPO_BASE}/snapshots" ;;
+  *)          REMOTE_REPO="${PUBLIC_REPO_BASE}/releases" ;;
+esac
+MODULES="mule-artifact-tools mule-classloader-model mule-deployer mule-packager mule-maven-plugin"
 
-echo "==> Installing mule-maven-plugin 4.11.0-SNAPSHOT into ${PLUGIN_DST}"
-for module in mule-artifact-tools mule-classloader-model mule-deployer mule-packager mule-maven-plugin; do
-  src="${PLUGIN_SRC}/${module}/4.11.0-SNAPSHOT"
-  dst="${PLUGIN_DST}/${module}/4.11.0-SNAPSHOT"
-  if [ ! -d "${src}" ]; then
-    echo "ERROR: bundled artifact missing: ${src}" >&2
-    exit 1
+plugin_in_m2() {
+  ls "${PLUGIN_DST}/mule-maven-plugin/${VERSION}"/mule-maven-plugin-*.jar >/dev/null 2>&1
+}
+
+echo "==> Resolving mule-maven-plugin ${VERSION}"
+if [ -n "${MULE_MAVEN_PLUGIN_LOCAL_DIR:-}" ]; then
+  # Unpublished plugin: build the plugin checkout and install it into ~/.m2.
+  echo "    installing local plugin build from ${MULE_MAVEN_PLUGIN_LOCAL_DIR}"
+  command -v mvn >/dev/null 2>&1 || { echo "ERROR: mvn not found on PATH." >&2; exit 1; }
+  (cd "${MULE_MAVEN_PLUGIN_LOCAL_DIR}" && mvn -q -DskipTests install)
+  echo "    installed local build into ${PLUGIN_DST}"
+elif plugin_in_m2; then
+  echo "    already present in ${PLUGIN_DST}"
+else
+  command -v mvn >/dev/null 2>&1 || { echo "ERROR: mvn not found on PATH (need Maven 3.8+)." >&2; exit 1; }
+  echo "    fetching from public Nexus ${REMOTE_REPO}"
+  fetched=1
+  for module in ${MODULES}; do
+    if ! mvn -q org.apache.maven.plugins:maven-dependency-plugin:get \
+         -Dartifact="org.mule.tools.maven:${module}:${VERSION}:pom" \
+         -DremoteRepositories="mulesoft::default::${REMOTE_REPO}" >/dev/null 2>&1; then
+      fetched=0; break
+    fi
+    # mule-artifact-tools is pom-only; the others also have a jar.
+    if [ "${module}" != "mule-artifact-tools" ]; then
+      mvn -q org.apache.maven.plugins:maven-dependency-plugin:get \
+        -Dartifact="org.mule.tools.maven:${module}:${VERSION}:jar" \
+        -DremoteRepositories="mulesoft::default::${REMOTE_REPO}" >/dev/null 2>&1 || { fetched=0; break; }
+    fi
+    echo "    fetched ${module}"
+  done
+  if [ "${fetched}" -ne 1 ]; then
+    if [ "${VERSION}" = "4.11.0-SNAPSHOT" ] && [ -d "${PLUGIN_SRC}/mule-maven-plugin/${VERSION}" ]; then
+      echo "WARNING: ${VERSION} is not on public Nexus yet; using the bundled copy." >&2
+      for module in ${MODULES}; do
+        src="${PLUGIN_SRC}/${module}/${VERSION}"
+        dst="${PLUGIN_DST}/${module}/${VERSION}"
+        mkdir -p "${dst}"
+        cp "${src}"/*.jar "${dst}/" 2>/dev/null || true   # mule-artifact-tools is pom-only
+        cp "${src}"/*.pom "${dst}/"
+        echo "    installed ${module} (bundled)"
+      done
+    else
+      echo "ERROR: could not fetch mule-maven-plugin ${VERSION} from ${REMOTE_REPO}." >&2
+      echo "       Set MULE_MAVEN_PLUGIN_VERSION to a published version, or MULE_MAVEN_PLUGIN_LOCAL_DIR" >&2
+      echo "       to a local plugin checkout to install it into ~/.m2." >&2
+      exit 1
+    fi
   fi
-  mkdir -p "${dst}"
-  cp "${src}"/*.jar "${dst}/" 2>/dev/null || true   # mule-artifact-tools is pom-only
-  cp "${src}"/*.pom "${dst}/"
-  echo "    installed ${module}"
-done
+fi
 
 # Detect the host platform and confirm a matching binary set is bundled.
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"

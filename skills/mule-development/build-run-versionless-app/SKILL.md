@@ -87,18 +87,23 @@ The three phases correspond to the three bundled scripts (`setup.sh`,
 | --- | --- | --- |
 | `bin/<os>-<arch>/{descriptor-gen,mule-ast,mule-server}` | native build + runtime binaries | the build and runtime cannot run without them; they are not on any package registry |
 | `bin/<os>-<arch>/connectors/*.dylib` (`.so` on Linux) | native runtime connector libraries (e.g. `libmule_connector_http`) | `mule-server` `dlopen`s connectors at deploy time from `MULE_CONNECTOR_DIR`; `deploy-run.sh` points that here. Without it, any app that declares a connector fails to deploy. Must be ABI-compatible with the bundled `mule-server` (build both from the same ref) |
-| `m2-plugin/org/mule/tools/maven/**` | `mule-maven-plugin:4.11.0-SNAPSHOT` (5 modules, jar+pom) | the versionless build path lives in this snapshot, published to no remote repo (see "Why bundle the plugin") |
+| `m2-plugin/org/mule/tools/maven/**` | `mule-maven-plugin:4.11.0-SNAPSHOT` (5 modules, jar+pom) | offline fallback until the plugin is on public Nexus (see "Where the plugin comes from") |
 | `exchange-stub/assets/{http,salesforce,twilio}-1.0.0.zip` | connector `extension-model.json` bundles | the build fetches connector schemas from here via `file://`; shipping the zips removes the go-runtime-sibling dependency |
 | `example-app/` | a ready-to-build versionless demo app | a self-contained target to prove the loop end-to-end |
 
-### Why bundle the plugin
+### Where the plugin comes from
 
-`mule-maven-plugin:4.11.0-SNAPSHOT` is **not** on any remote Maven repository —
-it exists only as a local `mvn install` from the plugin's feature branch. A
-versionless `mvn package` therefore fails on any machine that hasn't installed
-it. `setup.sh` copies the bundled jar+pom set into the user's `~/.m2` so the
-build resolves it locally, offline. It writes only under
-`~/.m2/repository/org/mule/tools/maven/` and is idempotent.
+The versionless build path (package jar and validator jar) lives in `mule-maven-plugin`.
+`setup.sh` makes `org.mule.tools.maven:mule-maven-plugin:${MULE_MAVEN_PLUGIN_VERSION}`
+(default `4.11.0-SNAPSHOT`) resolvable in `~/.m2`, in this order:
+
+1. `MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout>`: **local plugin build**. Runs `mvn -DskipTests install`
+   there, so an unpublished build is used.
+2. Already in `~/.m2/repository/org/mule/tools/maven/` (for example from an earlier local install): kept.
+3. Public MuleSoft Nexus (`repository.mulesoft.org`, snapshots or releases by version).
+4. The bundled `m2-plugin/` copy, only when `4.11.0-SNAPSHOT` is not yet published.
+
+It writes only under `~/.m2/repository/org/mule/tools/maven/` and is idempotent.
 
 ## Prerequisites
 
@@ -120,7 +125,7 @@ location, so they work from any CWD.
 
 | Script | Purpose |
 | --- | --- |
-| `scripts/setup.sh` | Install the bundled plugin into `~/.m2`; verify binaries + toolchain. Run once per machine. |
+| `scripts/setup.sh` | Fetch the plugin from public Nexus (or a local plugin build) into `~/.m2`; verify binaries + toolchain. Run once per machine. |
 | `scripts/build.sh [--stage] <project-dir>` | `mvn clean package` with the bundled binaries + exchange stub. Produces the versionless jar. Builds `<project-dir>` as-is by default. Pass `--stage` to build the staged tree at `<project-dir>/target/versionless-staging/` (written by the **switch-classic-mule-to-versionless** skill with its own `--stage`); pointing it at the staging dir itself builds it directly. |
 | `scripts/deploy-run.sh {start\|stop\|deploy <jar> [name]\|run <path> [body]\|list\|undeploy <app>}` | Drive the bundled runtime. `deploy` sends the app name. `run` sends the `x-muleversionless-appname` header. |
 

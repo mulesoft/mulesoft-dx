@@ -19,7 +19,7 @@ license: Apache-2.0
 compatibility: >
   Requires Node.js 18+ for the switch itself, and JDK 17+ for the switchability gate
   (the validator in the sibling validate-versionless-switch skill, which gets its jar
-  from the internal Nexus). A Mule 4 application (a pom.xml with mule-application
+  from the mule-maven-plugin on the public Nexus). A Mule 4 application (a pom.xml with mule-application
   packaging). If JDK 17+ or the validator is unavailable, the gate cannot run and the
   switch stops unless the user explicitly opts to skip it.
 allowed-tools: Bash Read Write Edit AskUserQuestion

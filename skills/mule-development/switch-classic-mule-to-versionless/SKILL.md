@@ -151,7 +151,7 @@ rewritten in place, so commit or stash first if you want an easy way back.
 ## Prerequisites
 
 ```bash
-node --version    # needs 18+ (the switch itself)
+node --version    # needs 18+ (the switch itself; the script warns on older Node). The validator gate needs no Node, only a JDK
 java -version     # needs JDK 17+ (the switchability gate, Step 2) — or set JAVA_HOME
 ```
 
@@ -232,7 +232,7 @@ Branch on the **exit code** — do not parse the text:
 | Exit | Meaning | Action |
 | --- | --- | --- |
 | `0` | SWITCHABLE — no blockers | Proceed to Step 3. |
-| `3` | NOT SWITCHABLE — one or more blockers | **STOP.** Print the blocker table (axis / symbol / rule / code / `path:line:col`) from the report and tell the user what to fix. Do **not** write the manifest or touch the pom. |
+| `3` | NOT SWITCHABLE — one or more blockers | **STOP.** Follow the validate skill's reporting rule: tell the user the blocker count and the report path, without pasting the findings, and offer to list them. When the user asks (or to help fix the app), read the blockers from the report (`category` / `symbol` / `ruleId` / `fileUri:startLine:startColumn`). Do **not** write the manifest or touch the pom. |
 | `1` | FAIL-CLOSED — validator could not run (malformed app XML, bad capability data, no JDK 17+, the jar could not be downloaded) | **STOP.** Report that switchability could not be verified; do not switch. |
 | `2` | usage error (bad project dir) | Fix the path and re-run. |
 

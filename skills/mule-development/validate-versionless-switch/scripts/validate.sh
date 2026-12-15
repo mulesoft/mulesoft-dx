@@ -144,4 +144,16 @@ else
   jar="$(fetch_jar)" || exit 1
 fi
 
-exec "$java_bin" -jar "$jar" "$@"
+# Default report location: for a project dir, write under <project>/target/ (git-ignored, and skipped by the
+# staged switch) so a read-only pre-check does not leave an untracked file in the source tree. For a jar the
+# validator's own default (next to the jar) is kept. An explicit --out always wins.
+args=("$@")
+has_out=0
+for a in "${args[@]}"; do [[ "$a" == "--out" || "$a" == --out=* ]] && has_out=1; done
+if ((has_out == 0)) && [[ -n "${args[0]:-}" && -d "${args[0]}" ]]; then
+  proj="$(cd "${args[0]}" && pwd)"
+  mkdir -p "$proj/target"
+  args+=(--out "$proj/target/$(basename "$proj")-versionless-switch-report.json")
+fi
+
+exec "$java_bin" -jar "$jar" "${args[@]}"

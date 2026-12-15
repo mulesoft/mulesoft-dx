@@ -3,8 +3,8 @@ name: build-run-versionless-app
 description: >
   Build a versionless Mule application to a deployable jar and run it on the
   versionless runtime — no IDE, no platform connection. Nothing is vendored: the
-  build tools (descriptor-gen, mule-ast) come from the internal Nexus, the plugin
-  and the switch validator from public Nexus, and the connector bundles from
+  build tools (descriptor-gen, mule-ast) come from public Nexus (internal Nexus as
+  fallback), the plugin and the switch validator from public Nexus, and the connector bundles from
   Anypoint Exchange, so `mvn package` gates
   switchability, generates connector schemas + the artifact AST, and the runtime
   deploys and serves the flows over HTTP. TRIGGER when: user asks to "build/package
@@ -17,9 +17,9 @@ description: >
 license: Apache-2.0
 compatibility: >
   Requires JDK 17 and Maven 3.8+, access to Anypoint Exchange (connectors), and,
-  for the build tools only, the Salesforce VPN with Nexus credentials
-  (NEXUS_USERNAME / NEXUS_PASSWORD or a ~/.netrc entry). The build tools are
-  pulled from the internal Nexus for THIS host's classifier (darwin/linux × arm64/amd64);
+  for the build tools only when public Nexus has no release, the Salesforce VPN with
+  Nexus credentials (NEXUS_USERNAME / NEXUS_PASSWORD or a ~/.netrc entry). The build
+  tools are pulled for THIS host's classifier (darwin/linux × arm64/amd64);
   Windows is not served. Deploy/run (mule-server) is a linux-amd64 concern —
   see "The 'until the build' boundary".
 allowed-tools: Bash Read Write Edit AskUserQuestion
@@ -51,7 +51,7 @@ artifact comes from the registry that publishes it, at setup/build time:
 | `mule-maven-plugin` release | public MuleSoft Nexus (releases) |
 | switch **validator** jar (`versionless-validator`) | public MuleSoft Nexus (releases) |
 | connector **bundles** | Anypoint **Exchange** (the plugin's default `anypoint-exchange-v3` repository) |
-| build tools (`descriptor-gen`, `mule-ast`) | internal Nexus (`versionless-runtime-tools`; not on public Nexus) |
+| build tools (`descriptor-gen`, `mule-ast`) | public MuleSoft Nexus (releases) first; if no release is published, the internal Nexus snapshot (`versionless-runtime-tools`) |
 
 Vendoring the native tools or connector zips would ship stale, platform-locked blobs. The
 versionless build path needs `mule-maven-plugin` 4.11.0 (mule-maven-plugin PR #1107); until it is
@@ -157,16 +157,19 @@ Access:
 - **Public Nexus** (plugin release, switch validator) needs no credentials.
 - **Anypoint Exchange** (connector bundles): put your Exchange `<server>` credentials
   (id `anypoint-exchange-v3`) in your Maven `settings.xml` and pass it via `MAVEN_SETTINGS`.
-- **Internal Nexus** (`setup.sh`, build tools only): the **Salesforce VPN** plus
+- **Internal Nexus** (`setup.sh`, build tools only, used only when public Nexus has no `versionless-runtime-tools` release): the **Salesforce VPN** plus
   `NEXUS_USERNAME` / `NEXUS_PASSWORD` exported (or a `~/.netrc` entry for
   `nexus-proxy.repo.local.sfdc.net`). These are **local credentials** — never
   commit, echo, or bake them into any file.
 
 Env overrides (all optional):
 
-- `RUNTIME_TOOLS_VERSION` — the pinned `versionless-runtime-tools` snapshot to
-  pull (snapshots have no "latest"). Browse the GAV dir under the internal Nexus
-  snapshots repo to find the current build.
+- `RUNTIME_TOOLS_VERSION` — a released `versionless-runtime-tools` version to take from
+  public Nexus (default: the newest release). A `-SNAPSHOT` value skips public and uses the
+  internal Nexus.
+- `RUNTIME_TOOLS_INTERNAL_VERSION` — the snapshot used when public Nexus has no release
+  (snapshots have no "latest"). Browse the GAV dir under the internal Nexus snapshots repo
+  to find the current build.
 - `NEXUS_SNAPSHOTS_URL` — the internal snapshots repo base.
 - `RUNTIME_TOOLS_ZIP` — path to a locally built runtime-tools ZIP, to set up the
   build tools **offline** without touching Nexus.

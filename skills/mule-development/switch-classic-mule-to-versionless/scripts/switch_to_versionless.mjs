@@ -51,6 +51,11 @@
 // Exit code: 0 on success (including "nothing to migrate"), 1 only on a hard error
 // (no pom.xml, unrecognized existing manifest, manifest/pom write failure).
 
+// Node 18+ is the supported runtime; older versions may work but are untested, so warn rather than fail.
+if (Number(process.versions.node.split(".")[0]) < 18) {
+  process.stderr.write(`WARNING: Node ${process.versions.node} is older than the supported Node 18+; results are not guaranteed.\n`);
+}
+
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, rmSync, cpSync, mkdirSync } from "node:fs";
 import { dirname, resolve, join, basename, sep } from "node:path";
 import {

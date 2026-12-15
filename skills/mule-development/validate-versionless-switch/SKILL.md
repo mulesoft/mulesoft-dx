@@ -14,7 +14,7 @@ description: >
   upgrade-mule-app).
 license: Apache-2.0
 compatibility: >
-  Requires a JDK 17+ (found through JAVA_HOME, a standard install root, or PATH) and
+  Requires a JDK 17+ (no Node.js needed; found through JAVA_HOME, a standard install root, or PATH) and
   a Mule 4 project root (a dir with pom.xml and src/main/mule) or a packaged
   *-mule-application.jar. One portable jar; no
   per-OS binaries. The jar is the org.mule.tools.versionless:versionless-validator
@@ -149,7 +149,7 @@ Options (all pass through to the jar):
 
 | Option | Effect |
 | --- | --- |
-| `--out <file>` | report path; default `<project-dir>/<dir-name>-versionless-switch-report.json`, or `<jar-dir>/<jar-name>-versionless-switch-report.json` |
+| `--out <file>` | report path; default `<project-dir>/target/<dir-name>-versionless-switch-report.json` (under `target/` so the check leaves no untracked file in the source tree), or `<jar-dir>/<jar-name>-versionless-switch-report.json` for a jar |
 | `--profile strict\|acb` | gate profile; default `strict` |
 | `--include-info` | also write INFO findings to the report; the gate does not change |
 | `--app-id <id>` | put an app id in the report, for pipelines that collect many reports |

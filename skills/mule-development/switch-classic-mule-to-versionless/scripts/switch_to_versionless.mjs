@@ -37,7 +37,9 @@
 // and the source pom.xml / project-manifest.json are left untouched.
 //
 // Usage:
-//   node switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]
+//   node switch_to_versionless.mjs [projectDir] [--stage] [--dry-run] [--skip-gate]
+//   The script first runs the sibling validate-versionless-switch gate and refuses to switch (exit 3 blocked,
+//   exit 1 gate could not run) unless --skip-gate is given. Needs JDK 17+ and the validator jar (public Nexus).
 //   Default projectDir = cwd. Without --stage the switch writes into the source tree;
 //   with --stage it writes into target/versionless-staging/ and leaves source untouched.
 //   --dry-run prints the plan and the manifest it WOULD write, but touches nothing on disk.
@@ -58,6 +60,9 @@ if (Number(process.versions.node.split(".")[0]) < 18) {
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, rmSync, cpSync, mkdirSync } from "node:fs";
 import { dirname, resolve, join, basename, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import {
   child,
   children,
@@ -381,6 +386,7 @@ function main() {
   const argv = process.argv.slice(2);
   const dryRun = argv.includes("--dry-run");
   const stage = argv.includes("--stage");
+  const skipGate = argv.includes("--skip-gate");
   let projectDir = process.cwd();
   for (const a of argv) if (!a.startsWith("--")) projectDir = resolve(a);
   projectDir = resolve(projectDir);
@@ -412,6 +418,7 @@ function main() {
     warnings: [],
     dryRun,
     wrote: false,
+    gate: null,            // switchability gate result: { status: passed|blocked|failed-closed|skipped, exitCode, reportPath }
   };
 
   const childPomPath = join(projectDir, "pom.xml");
@@ -421,6 +428,35 @@ function main() {
     process.exit(1);
   }
   report.pomPath = childPomPath;
+
+  // Switchability gate: run the sibling validator and refuse to switch while it reports blockers
+  // (or cannot run). --skip-gate is the explicit, recorded override.
+  if (skipGate) {
+    report.gate = { status: "skipped", exitCode: null, reportPath: null };
+    report.warnings.push("Switchability gate SKIPPED (--skip-gate): the app was not validated.");
+  } else {
+    const validateSh = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "validate-versionless-switch", "scripts", "validate.sh");
+    const reportPath = join(tmpdir(), `${basename(projectDir)}-switch-gate.json`);
+    if (!existsSync(validateSh)) {
+      report.gate = { status: "failed-closed", exitCode: null, reportPath: null };
+      report.warnings.push(`Switchability gate cannot run: ${validateSh} not found. Install the full mule-development plugin, or pass --skip-gate to override.`);
+      log(JSON.stringify(report, null, 2));
+      process.exit(1);
+    }
+    const r = spawnSync("bash", [validateSh, projectDir, "--out", reportPath], { encoding: "utf8" });
+    const code = r.status;
+    if (code === 0) {
+      report.gate = { status: "passed", exitCode: 0, reportPath };
+    } else {
+      const blocked = code === 3;
+      report.gate = { status: blocked ? "blocked" : "failed-closed", exitCode: code, reportPath };
+      report.warnings.push(blocked
+        ? `NOT SWITCHABLE: the validator reports blockers. Nothing was written. Details: ${reportPath}. Fix the app, or pass --skip-gate to override.`
+        : `Switchability could not be verified (validator exit ${code}). Nothing was written. ${String(r.stderr || r.stdout || "").trim().split("\n").slice(-3).join(" | ")} Pass --skip-gate to override.`);
+      log(JSON.stringify(report, null, 2));
+      process.exit(blocked ? 3 : 1);
+    }
+  }
 
   const childProject = readPomProject(childPomPath);
   const childProps = extractProperties(childProject);

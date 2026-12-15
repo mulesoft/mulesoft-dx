@@ -132,7 +132,8 @@ in `target/`), give the jar path instead of `<project-dir>`. The validator then 
 the Mule files the jar lists in `META-INF/mule-artifact/mule-artifact.json`.
 
 If the pom has `<packaging>mule-application-versionless</packaging>`, the app is
-already versionless. Tell the user and stop.
+already versionless. `validate.sh` detects this itself for a project dir: it prints
+`ALREADY VERSIONLESS`, writes no report and exits 0. Tell the user and stop.
 
 ### Step 2: Run the validator
 
@@ -155,7 +156,7 @@ Use the **exit code** to decide, not the text:
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | SWITCHABLE: no blockers |
+| `0` | SWITCHABLE: no blockers (also: the project is already versionless, nothing to validate) |
 | `3` | NOT SWITCHABLE: one or more blockers |
 | `1` | FAIL-CLOSED: the app could not be validated (malformed XML, bad capability data, no JDK) |
 | `2` | usage error (bad arguments, no `src/main/mule`, or a jar with no `mule-artifact.json`) |

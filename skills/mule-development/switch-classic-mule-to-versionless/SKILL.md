@@ -75,10 +75,12 @@ scaffold a new integration → use **skill build-mule-integration**.
 Given a Mule project root (the directory containing `pom.xml`), it **first gates on
 switchability** — it runs the switch validator (the sibling
 `validate-versionless-switch` skill) and, when blockers are found, stops before writing
-anything. This gate is an **agent-workflow safeguard enforced by this skill, not by the
-script**: `switch_to_versionless.mjs` performs no validation of its own, so a caller that
-invokes the script directly (bypassing this workflow) can still switch a non-switchable
-app. Run through this skill and the gate catches blockers before they reach a deploy.
+anything. The gate is **also enforced by the script itself**: `switch_to_versionless.mjs`
+runs the sibling `validate.sh` before planning or writing, and exits `3` (blocked) or `1`
+(validator could not run) with nothing written. The result is in the report's `gate` field
+(`passed` / `blocked` / `failed-closed` / `skipped`). The only way past it is the explicit
+`--skip-gate` flag, which is recorded in `gate` and `warnings[]`; use it only when the user
+asks to override.
 
 By default the edits below land **in the source tree**. With `--stage`, the script instead
 copies the project into `target/versionless-staging/` (excluding `target/` and `.git/`) and
@@ -180,7 +182,7 @@ given in the "skill is now active" message — do not construct relative
 
 | Script | Purpose | Output |
 | --- | --- | --- |
-| `scripts/switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]` | The whole switch: reads the pom + Mule XML and writes the `project-manifest.json` + versionless `pom.xml` (comments out connector deps, sets versionless packaging + mule-maven-plugin version). By default it edits the source tree in place. `--stage` writes into a copy under `target/versionless-staging/` instead, leaving source untouched. `--dry-run` plans only, writes nothing. | JSON report on stdout (and, unless `--dry-run`, the rewritten pom + manifest — in source, or under `target/versionless-staging/` with `--stage`) |
+| `scripts/switch_to_versionless.mjs [projectDir] [--stage] [--dry-run] [--skip-gate]` | The whole switch (gated on the validator unless `--skip-gate`): reads the pom + Mule XML and writes the `project-manifest.json` + versionless `pom.xml` (comments out connector deps, sets versionless packaging + mule-maven-plugin version). By default it edits the source tree in place. `--stage` writes into a copy under `target/versionless-staging/` instead, leaving source untouched. `--dry-run` plans only, writes nothing. | JSON report on stdout (and, unless `--dry-run`, the rewritten pom + manifest — in source, or under `target/versionless-staging/` with `--stage`) |
 
 To build the app into a jar, this skill calls the sibling **build-run-versionless-app**
 skill's `scripts/build.sh <dir>`. `build.sh` takes only a directory (it has no `--stage` option):

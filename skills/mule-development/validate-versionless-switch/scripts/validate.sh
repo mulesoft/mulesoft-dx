@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # Runs the versionless switch validator on a Mule project or packaged app jar. Args pass through to the jar:
 #   validate.sh <project-dir|app.jar> [--out <file>] [--profile strict|acb] [--include-info] [--app-id <id>] [-D<key>=<value>...]
-# Exit codes: 0 switchable, 3 blockers, 1 fail closed (or no JDK), 2 usage.
+# Exit codes: 0 switchable (or already versionless: nothing to validate), 3 blockers, 1 fail closed (or no JDK), 2 usage.
 set -euo pipefail
+
+# A project dir whose pom already has <packaging>mule-application-versionless</packaging> is already versionless:
+# say so and stop (exit 0, no report) instead of validating a classic-to-versionless switch that already happened.
+if [[ -n "${1:-}" && -f "$1/pom.xml" ]] && grep -q '<packaging>[[:space:]]*mule-application-versionless[[:space:]]*</packaging>' "$1/pom.xml"; then
+  echo "ALREADY VERSIONLESS: $1/pom.xml has packaging mule-application-versionless. Nothing to validate; no report written."
+  exit 0
+fi
 
 # The validator is its own artifact, org.mule.tools.versionless:versionless-validator, released from mule-versionless
 # (release/<x.y.z> branch builds) to the public MuleSoft Nexus. It is not part of mule-maven-plugin.

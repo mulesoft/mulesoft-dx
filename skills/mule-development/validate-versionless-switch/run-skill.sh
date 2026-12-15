@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the skill with the local claude CLI in headless mode on a Mule project, then prints what the agent did and the report.
 #   run-skill.sh <project-dir> [prompt]
-# Set VERSIONLESS_VALIDATOR_JAR to run a local validator jar, not the master jar from Nexus.
+# Set VERSIONLESS_VALIDATOR_JAR to run a local validator jar, not the versionless-validator release from public Nexus.
 # Exit codes: 0 the skill ran, 1 the agent did not invoke the skill, 2 usage.
 set -euo pipefail
 
@@ -39,14 +39,9 @@ echo "== transcript: $transcript"
 if [[ -n "${VERSIONLESS_VALIDATOR_JAR:-}" ]]; then
   echo "== validator: local $VERSIONLESS_VALIDATOR_JAR, built $(date -r "$VERSIONLESS_VALIDATOR_JAR" '+%Y-%m-%d %H:%M %Z')"
 else
-  # validate.sh keeps only the latest snapshot in the cache, named with the Nexus timestamp (UTC) and build number.
+  # validate.sh caches the jar it ran as versionless-validator-<version>.jar (newest first).
   jar="$(ls -t "${XDG_CACHE_HOME:-$HOME/.cache}"/mule-versionless/versionless-validator-*.jar 2>/dev/null | head -1 || true)"
-  if [[ "$jar" =~ versionless-validator-([0-9.]+)-([0-9]{4})([0-9]{2})([0-9]{2})\.([0-9]{2})([0-9]{2})([0-9]{2})-([0-9]+)\.jar$ ]]; then
-    m=("${BASH_REMATCH[@]}")
-    echo "== validator: ${m[1]}-SNAPSHOT build ${m[8]}, published ${m[2]}-${m[3]}-${m[4]} ${m[5]}:${m[6]}:${m[7]} UTC"
-  else
-    echo "== validator: no cached jar"
-  fi
+  echo "== validator: ${jar:-no cached jar}"
 fi
 
 jq -e "$tool_uses | select(.name==\"Skill\" and (.input.skill | endswith(\"validate-versionless-switch\")))" "$transcript" >/dev/null \

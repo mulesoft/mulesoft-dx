@@ -9,6 +9,7 @@
     "*/lib/**",
     "*/references/**",
     "*/templates/**",
+    "*/*.sh",
     "LICENSE.txt"
   ],
   "publishConfig": {

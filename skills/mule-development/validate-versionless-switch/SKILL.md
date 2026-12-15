@@ -17,9 +17,10 @@ compatibility: >
   Requires a JDK 17+ (found through JAVA_HOME, a standard install root, or PATH) and
   a Mule 4 project root (a dir with pom.xml and src/main/mule) or a packaged
   *-mule-application.jar. One portable jar; no
-  per-OS binaries. Each run checks the internal Nexus for the latest master jar
-  (~12 MB, downloaded when new); it needs NEXUS_USERNAME and NEXUS_PASSWORD (or a
-  ~/.netrc entry).
+  per-OS binaries. The jar is the org.mule.tools.versionless:versionless-validator
+  release on the public MuleSoft Nexus (network access on first use; no credentials).
+  Until the first release is published, it falls back to the internal Nexus snapshot,
+  which needs NEXUS_USERNAME and NEXUS_PASSWORD (or a ~/.netrc entry) and the VPN.
 allowed-tools: Bash Read
 metadata:
   author: mule-versionless
@@ -89,16 +90,32 @@ exit code follow the selected profile.
 
 | Path | What |
 | --- | --- |
-| `scripts/validate.sh` | finds a JDK 17+, gets the latest jar and runs it |
+| `scripts/validate.sh` | finds a JDK 17+, gets the validator jar and runs it |
 
-The jar is not in the skill folder. Each master build of mule-versionless publishes
-it to the internal Nexus as
-`org.mule.tools.versionless:versionless-validator:0.0.1-SNAPSHOT`. On each run,
-`validate.sh` reads the snapshot metadata. When master published a new build, it
-downloads the jar (~12 MB), checks it against the `.sha256` file from Nexus, and keeps
-only that jar in `~/.cache/mule-versionless/` (or `$XDG_CACHE_HOME/mule-versionless/`).
-When Nexus is not reachable, it uses the cached jar and prints a warning. To use a
-different jar, set `VERSIONLESS_VALIDATOR_JAR`.
+The jar is not in the skill folder. The validator is its own artifact,
+`org.mule.tools.versionless:versionless-validator`, released from mule-versionless
+(`release/<x.y.z>` branches) to the public MuleSoft Nexus releases repository
+(`repository.mulesoft.org`). It is not part of `mule-maven-plugin`, and its version is
+independent of the plugin's. On each run, `validate.sh` reads the newest release from the
+repository metadata (or uses `VERSIONLESS_VALIDATOR_VERSION`), downloads that jar once,
+checks it against its `.sha1`, and keeps it in `~/.cache/mule-versionless/` (or
+`$XDG_CACHE_HOME/mule-versionless/`). Releases do not change, so a cached version is not
+downloaded again. When public Nexus is not reachable, it uses the newest cached release and
+prints a warning. It needs only `curl`, not Maven.
+
+> **TODO:** no versionless-validator release is on public Nexus yet. Until there is one,
+> `validate.sh` falls back to the master snapshot
+> (`org.mule.tools.versionless:versionless-validator:0.0.1-SNAPSHOT`) on the internal Nexus,
+> which needs `NEXUS_USERNAME` and `NEXUS_PASSWORD` (or a `~/.netrc` entry for
+> `nexus-proxy.repo.local.sfdc.net`) and the VPN. Remove that fallback after the first release.
+
+Environment overrides:
+
+| Variable | Effect |
+| --- | --- |
+| `VERSIONLESS_VALIDATOR_VERSION` | pin a released version (default: newest release) |
+| `VERSIONLESS_VALIDATOR_REPO` | releases repository base URL (default: public MuleSoft releases) |
+| `VERSIONLESS_VALIDATOR_JAR` | run this local jar and skip Nexus |
 
 ## Workflow
 
@@ -171,12 +188,15 @@ switch-classic-mule-to-versionless.
 
 ## Troubleshooting
 
-**`could not read` or `could not download`:** the internal Nexus needs
-credentials. Set `NEXUS_USERNAME` and `NEXUS_PASSWORD` (or add a `~/.netrc` entry for
-`nexus-proxy.repo.local.sfdc.net`), and check the VPN. Or set
-`VERSIONLESS_VALIDATOR_JAR` to a local jar.
+**`no versionless-validator release found ... falling back to the internal Nexus snapshot`,
+then `could not read ...maven-metadata.xml`:** there is no public release yet and the internal
+Nexus needs credentials. Set `NEXUS_USERNAME` and `NEXUS_PASSWORD` (or a `~/.netrc` entry) and
+check the VPN, or set `VERSIONLESS_VALIDATOR_JAR` to a local jar.
 
-**`does not match its .sha256`:** the download is damaged, or a master build was
+**`could not download ...` with `VERSIONLESS_VALIDATOR_VERSION` set:** that version is not
+released. Unset it to take the newest release, or pick a released version.
+
+**`does not match its .sha1` (or `.sha256`):** the download is damaged, or a snapshot build was
 publishing at the same time. Run again.
 
 **Exit 2, `no src/main/mule`:** the path is not the project root. Give the dir that

@@ -37,9 +37,12 @@
 // and the source pom.xml / project-manifest.json are left untouched.
 //
 // Usage:
-//   node switch_to_versionless.mjs [projectDir] [--stage] [--dry-run] [--skip-gate]
-//   The script first runs the sibling validate-versionless-switch gate and refuses to switch (exit 3 blocked,
-//   exit 1 gate could not run) unless --skip-gate is given. Needs JDK 17+ and the validator jar (public Nexus).
+//   node switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]
+//   The script ALWAYS runs the sibling validate-versionless-switch gate first and refuses to switch
+//   (exit 3 blocked, exit 1 gate could not run) — there is NO override; the switch is never performed
+//   without the validator running first. Needs JDK 17+ and the validator jar (public Nexus). The gate
+//   report is written into the project at target/<projectDir>-versionless-switch-report.json (git-ignored),
+//   matching the validate skill's own project-local report — never the OS temp dir.
 //   Default projectDir = cwd. Without --stage the switch writes into the source tree;
 //   with --stage it writes into target/versionless-staging/ and leaves source untouched.
 //   --dry-run prints the plan and the manifest it WOULD write, but touches nothing on disk.
@@ -61,7 +64,6 @@ if (Number(process.versions.node.split(".")[0]) < 18) {
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, rmSync, cpSync, mkdirSync } from "node:fs";
 import { dirname, resolve, join, basename, sep } from "node:path";
 import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
   child,
@@ -75,6 +77,22 @@ import {
 } from "./_pom_utils.mjs";
 
 const MULE_PLUGIN_CLASSIFIER = "mule-plugin";
+
+// RIGID RULE: the dependency <classifier> is the SOLE discriminator between a connector
+// and a non-connector. ONLY <classifier>mule-plugin</classifier> is a connector (migrated:
+// commented out of the pom and, if used, written to the manifest). A dependency on another
+// Mule app (<classifier>mule-application</classifier>) or a Mule domain
+// (<classifier>mule-domain</classifier>) is NOT a connector: it must NEVER be commented out
+// of the pom and NEVER be written to project-manifest.json. These classifiers are listed
+// here so commentOutDeps() can hard-exclude any matching <dependency> block, even if its
+// groupId:artifactId somehow coincides with a migrated connector's.
+const MULE_APPLICATION_CLASSIFIER = "mule-application";
+const MULE_DOMAIN_CLASSIFIER = "mule-domain";
+const NON_CONNECTOR_CLASSIFIERS = new Set([
+  MULE_APPLICATION_CLASSIFIER,
+  MULE_DOMAIN_CLASSIFIER,
+]);
+
 const MANIFEST_FILE_NAME = "project-manifest.json";
 const MANIFEST_VERSION = "1.0.0";
 
@@ -143,6 +161,9 @@ function collectPluginDeps(project, mergedProps, resolvedFrom) {
   const deps = child(project, "dependencies");
   if (!deps) return out;
   for (const dep of children(deps, "dependency")) {
+    // RIGID RULE: ONLY mule-plugin dependencies are connectors. Everything else — notably
+    // mule-application and mule-domain dependencies — is skipped here, so it is never a
+    // migration candidate and never reaches project-manifest.json.
     if (textOf(child(dep, "classifier")) !== MULE_PLUGIN_CLASSIFIER) continue;
     const groupId = textOf(child(dep, "groupId"));
     const artifactId = textOf(child(dep, "artifactId"));
@@ -244,6 +265,11 @@ function commentOutDeps(raw, migratedKeys, excludedKeys = new Set(), unusedKeys 
     const block = m[0];
     const start = m.index;
     if (insideDm(start)) continue; // a <dependencyManagement> pin, not a real dependency
+    // RIGID RULE: classifier is the sole discriminator. A dependency on another Mule app
+    // (mule-application) or a Mule domain (mule-domain) is NOT a connector — never comment
+    // it out, regardless of whether its GA happens to be in migratedKeys.
+    const blockClassifier = (block.match(/<classifier>\s*([^<]*?)\s*<\/classifier>/) || [])[1] || "";
+    if (NON_CONNECTOR_CLASSIFIERS.has(blockClassifier.trim())) continue;
     const ga = `${(block.match(/<groupId>\s*([^<]*?)\s*<\/groupId>/) || [])[1] || ""}:${(block.match(/<artifactId>\s*([^<]*?)\s*<\/artifactId>/) || [])[1] || ""}`;
     if (!migratedKeys.has(ga)) continue;
 
@@ -386,7 +412,6 @@ function main() {
   const argv = process.argv.slice(2);
   const dryRun = argv.includes("--dry-run");
   const stage = argv.includes("--stage");
-  const skipGate = argv.includes("--skip-gate");
   let projectDir = process.cwd();
   for (const a of argv) if (!a.startsWith("--")) projectDir = resolve(a);
   projectDir = resolve(projectDir);
@@ -418,7 +443,7 @@ function main() {
     warnings: [],
     dryRun,
     wrote: false,
-    gate: null,            // switchability gate result: { status: passed|blocked|failed-closed|skipped, exitCode, reportPath }
+    gate: null,            // switchability gate result: { status: passed|blocked|failed-closed, exitCode, reportPath }
   };
 
   const childPomPath = join(projectDir, "pom.xml");
@@ -429,17 +454,19 @@ function main() {
   }
   report.pomPath = childPomPath;
 
-  // Switchability gate: run the sibling validator and refuse to switch while it reports blockers
-  // (or cannot run). --skip-gate is the explicit, recorded override.
-  if (skipGate) {
-    report.gate = { status: "skipped", exitCode: null, reportPath: null };
-    report.warnings.push("Switchability gate SKIPPED (--skip-gate): the app was not validated.");
-  } else {
+  // Switchability gate: ALWAYS run the sibling validator first and refuse to switch while it
+  // reports blockers (or cannot run). There is NO override — the switch is never performed
+  // without the validator running first.
+  {
     const validateSh = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "validate-versionless-switch", "scripts", "validate.sh");
-    const reportPath = join(tmpdir(), `${basename(projectDir)}-switch-gate.json`);
+    // Project-local report under target/ (git-ignored, and excluded from the staged copy),
+    // matching the validate skill's own default report location — never the OS temp dir.
+    const reportDir = join(projectDir, "target");
+    const reportPath = join(reportDir, `${basename(projectDir)}-versionless-switch-report.json`);
+    try { mkdirSync(reportDir, { recursive: true }); } catch { /* validate.sh also mkdirs it; non-fatal */ }
     if (!existsSync(validateSh)) {
       report.gate = { status: "failed-closed", exitCode: null, reportPath: null };
-      report.warnings.push(`Switchability gate cannot run: ${validateSh} not found. Install the full mule-development plugin, or pass --skip-gate to override.`);
+      report.warnings.push(`Switchability gate cannot run: ${validateSh} not found. Install the full mule-development plugin, then re-run.`);
       log(JSON.stringify(report, null, 2));
       process.exit(1);
     }
@@ -451,8 +478,8 @@ function main() {
       const blocked = code === 3;
       report.gate = { status: blocked ? "blocked" : "failed-closed", exitCode: code, reportPath };
       report.warnings.push(blocked
-        ? `NOT SWITCHABLE: the validator reports blockers. Nothing was written. Details: ${reportPath}. Fix the app, or pass --skip-gate to override.`
-        : `Switchability could not be verified (validator exit ${code}). Nothing was written. ${String(r.stderr || r.stdout || "").trim().split("\n").slice(-3).join(" | ")} Pass --skip-gate to override.`);
+        ? `NOT SWITCHABLE: the validator reports blockers. Nothing was written. Details: ${reportPath}. Fix the app, then re-run.`
+        : `Switchability could not be verified (validator exit ${code}). Nothing was written. ${String(r.stderr || r.stdout || "").trim().split("\n").slice(-3).join(" | ")} Fix the environment (e.g. install JDK 17+ or restore network access to the public Nexus), then re-run.`);
       log(JSON.stringify(report, null, 2));
       process.exit(blocked ? 3 : 1);
     }

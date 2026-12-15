@@ -2,8 +2,7 @@
 name: build-run-versionless-app
 description: >
   Build a versionless Mule application to a deployable jar and run it on the
-  versionless runtime — no IDE, no platform connection. The only vendored
-  artifact is the mule-maven-plugin 4.11.0-SNAPSHOT (until it is released); the
+  versionless runtime — no IDE, no platform connection. Nothing is vendored: the
   build tools (descriptor-gen, mule-ast) come from the internal Nexus, the plugin
   and the switch validator from public Nexus, and the connector bundles from
   Anypoint Exchange, so `mvn package` gates
@@ -44,7 +43,7 @@ switchability with the versionless validator, then shells out to two native
 binaries and resolves connector schemas from a Maven repository, and the result
 runs on a native runtime, not the JVM Mule runtime.
 
-**Nothing but the `mule-maven-plugin` snapshot is checked into this skill.** Each
+**Nothing but scripts is checked into this skill.** Each
 artifact comes from the registry that publishes it, at setup/build time:
 
 | Artifact | Source |
@@ -54,9 +53,9 @@ artifact comes from the registry that publishes it, at setup/build time:
 | connector **bundles** | Anypoint **Exchange** (the plugin's default `anypoint-exchange-v3` repository) |
 | build tools (`descriptor-gen`, `mule-ast`) | internal Nexus (`versionless-runtime-tools`; not on public Nexus) |
 
-Vendoring the native tools or connector zips would ship stale, platform-locked blobs.
-The one exception is the plugin itself: its versionless build path lives on an unreleased
-`4.11.0-SNAPSHOT`, bundled **until the plugin (mule-maven-plugin PR #1107) is released.**
+Vendoring the native tools or connector zips would ship stale, platform-locked blobs. The
+versionless build path needs `mule-maven-plugin` 4.11.0 (mule-maven-plugin PR #1107); until it is
+released to public Nexus, install a local build with `MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout>`.
 
 ## When to Use This Skill
 
@@ -94,7 +93,7 @@ Given a versionless Mule project root (a `pom.xml` with
 `<packaging>mule-application-versionless</packaging>`), it:
 
 1. **Sets up** the toolchain once: makes `mule-maven-plugin` resolvable in `~/.m2`
-   (public Nexus for a release, the bundled copy for `4.11.0-SNAPSHOT`), then pulls the
+   (public Nexus for a release, or a local plugin build), then pulls the
    `versionless-runtime-tools` ZIP for THIS host's classifier from Nexus and
    caches `descriptor-gen` + `mule-ast` under `XDG_CACHE_HOME`.
 2. **Builds** the app with `mvn package`. The plugin first runs the switch
@@ -118,8 +117,6 @@ The three phases correspond to the three scripts (`setup.sh`, `build.sh`,
 
 | Path | What | Checked in? |
 | --- | --- | --- |
-| `m2-plugin/org/mule/tools/maven/**` | `mule-maven-plugin:4.11.0-SNAPSHOT` (5 modules, jar+pom) | **YES** — the one vendored set, used only while 4.11.0 is not on public Nexus (see "Where the plugin comes from"). **TODO: remove** once 4.11.0 is released; see `m2-plugin/TODO.md` |
-| `example-app/` | a ready-to-build versionless demo app | YES — a self-contained test fixture, not a prod artifact |
 | `scripts/*.sh` | `setup.sh`, `build.sh`, `deploy-run.sh`, `resolve-runtime-tools.sh` | YES — skill logic |
 
 | GAV pulled from Nexus | What | Pulled by |
@@ -134,19 +131,19 @@ The versionless build lives in one artifact, `org.mule.tools.maven:mule-maven-pl
 modules (`mule-packager`, `mule-classloader-model`, `mule-deployer`, `mule-artifact-tools`) are
 released with it under the same version and arrive as transitive dependencies.
 
-`setup.sh` makes `mule-maven-plugin:${MULE_MAVEN_PLUGIN_VERSION}` (default `4.11.0-SNAPSHOT`)
+`setup.sh` makes `mule-maven-plugin:${MULE_MAVEN_PLUGIN_VERSION}` (default `4.11.0`)
 resolvable in `~/.m2`:
 
 | Case | Source |
 | --- | --- |
 | `MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout>` | runs `mvn -DskipTests install` there (an unpublished build) |
 | a release version, e.g. `4.11.0` | public MuleSoft Nexus releases (`repository.mulesoft.org`); reused from `~/.m2` when present |
-| `4.11.0-SNAPSHOT` (default) | kept if `~/.m2` already has a different build; otherwise the bundled `m2-plugin/` copy (commit `8b62aa54`, see `m2-plugin/PROVENANCE.txt`) |
+| a `-SNAPSHOT` version | must already be in `~/.m2` (public Nexus serves no snapshots) |
 
 It writes only under `~/.m2/repository/org/mule/tools/maven/` and is idempotent.
 
-> **TODO:** once `mule-maven-plugin` 4.11.0 is on public Nexus, make it the default and delete
-> `m2-plugin/` and the snapshot branch in `setup.sh` (see `m2-plugin/TODO.md`).
+> Until 4.11.0 is released to public Nexus, the default `setup.sh` run fails at the plugin fetch.
+> Build the plugin from PR #1107 and use `MULE_MAVEN_PLUGIN_LOCAL_DIR`.
 
 ## Prerequisites
 
@@ -192,7 +189,7 @@ they work from any CWD.
 
 | Script | Purpose |
 | --- | --- |
-| `scripts/setup.sh` | Make the plugin resolvable in `~/.m2` (public Nexus, bundled copy, or a local build); pull `descriptor-gen` + `mule-ast` from Nexus and cache them; verify they run + the toolchain. Run once per machine. |
+| `scripts/setup.sh` | Make the plugin resolvable in `~/.m2` (public Nexus release, or a local build); pull `descriptor-gen` + `mule-ast` from Nexus and cache them; verify they run + the toolchain. Run once per machine. |
 | `scripts/build.sh <project-dir>` | `mvn clean package` driving the Nexus-pulled build tools; the plugin resolves the switch validator (public Nexus) + each connector (Exchange) by GAV. Runs the switch gate, then produces the versionless jar. |
 | `scripts/deploy-run.sh {start\|stop\|deploy <jar>\|run <app>/<flow> [body]\|list\|undeploy <app>}` | (linux-amd64) Drive the host-lane `mule-server`. |
 | `scripts/resolve-runtime-tools.sh` | Shared Nexus fetcher: picks this host's classifier, sha256-verifies, caches the ZIP, unpacks into `--out-dir`. Called by `setup.sh`; not run directly. |
@@ -262,10 +259,6 @@ This installs the plugin and pulls + smoke-tests the build tools. If setup repor
 a 401 it is a Nexus-auth problem (VPN/creds); if it reports an unsupported platform
 or a binary that won't run, see [Unsupported platform](#unsupported-platform) — the
 build can't succeed otherwise.
-
-> **No project of your own?** Use the bundled demo: copy `example-app/` to a
-> writable directory and build that. It is a one-flow app whose `<choice>`
-> branches on `payload.msg`, ideal for proving the loop.
 
 ### Step 2: Build
 
@@ -391,9 +384,9 @@ a Nexus-auth problem, not a skill defect. Confirm you are on the Salesforce VPN 
 to a locally built runtime-tools ZIP (that covers the build tools; the validator and
 connectors still resolve from public Nexus and Exchange).
 
-**Build fails resolving `mule-maven-plugin:4.11.0-SNAPSHOT`:** `setup.sh` was not
-run (or ran against a different `~/.m2`). Re-run `scripts/setup.sh` and confirm it
-prints "installed mule-maven-plugin".
+**Build or `setup.sh` fails resolving `mule-maven-plugin`:** 4.11.0 is not yet on public Nexus, or
+`setup.sh` was not run (or ran against a different `~/.m2`). Build the plugin from PR #1107 and run
+`MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout> scripts/setup.sh`.
 
 **Build can't find `descriptor-gen` / `mule-ast`:** the Nexus fetch didn't
 populate the tools cache. Re-run `setup.sh` (it pulls + caches them); confirm it

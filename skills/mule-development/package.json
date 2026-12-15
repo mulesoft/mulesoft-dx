@@ -9,8 +9,6 @@
     "*/lib/**",
     "*/references/**",
     "*/templates/**",
-    "*/m2-plugin/**",
-    "*/example-app/**",
     "*/*.sh",
     "LICENSE.txt"
   ],

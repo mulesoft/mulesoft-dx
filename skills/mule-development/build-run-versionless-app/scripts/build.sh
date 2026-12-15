@@ -6,73 +6,96 @@
 #
 # Part of build-run-versionless-app skill.
 #
-# Package a versionless Mule app: `mvn package` drives the bundled descriptor-gen +
-# mule-ast binaries and the bundled connector exchange stub, producing a
-# *-mule-application-versionless.jar with META-INF/mule-artifact/artifact.ast inside.
+# Package a versionless Mule app: `mvn package` drives the Nexus-pulled descriptor-gen +
+# mule-ast binaries (from setup.sh). The mule-maven-plugin resolves, by GAV through Maven Resolver:
+#   - the switch VALIDATOR jar (the validate-phase gate) from PUBLIC MuleSoft Nexus (releases);
+#   - each CONNECTOR bundle declared in project-manifest.json from Anypoint EXCHANGE
+#     (the plugin's default repository id `anypoint-exchange-v3`).
+# The output is a *-mule-application-versionless.jar with META-INF/mule-artifact/artifact.ast inside.
 #
-# Usage: scripts/build.sh [--stage] <project-dir>
+# NO binaries, validator jar, or connector zips are checked into the skill.
+#
+# Usage: scripts/build.sh <project-dir>
 #   <project-dir>  a versionless Mule app root (pom.xml with
 #                  <packaging>mule-application-versionless</packaging>). Defaults to CWD.
-#   --stage        build the staged versionless tree the switch-classic-mule-to-versionless
-#                  skill writes under <root>/target/versionless-staging/ instead of the
-#                  given dir. By default this builds <project-dir> as-is (the source tree).
+#
+# Env overrides:
+#   VERSIONLESS_VALIDATOR_VERSION  validator release to gate with (default 0.1.0).
+#   VERSIONLESS_VALIDATOR_REPO     validator repo base URL (default public MuleSoft releases).
+#   CONNECTOR_REPOSITORY_URL / CONNECTOR_REPOSITORY_IDS / CONNECTOR_VERSION_STRATEGY
+#                        connector source. Default: the plugin's Anypoint Exchange repository.
+#                        For a dev build against internal CI snapshots set e.g.
+#                        CONNECTOR_REPOSITORY_URL=<internal snapshots URL>,
+#                        CONNECTOR_REPOSITORY_IDS=versionless-connectors (needs NEXUS_* creds),
+#                        CONNECTOR_VERSION_STRATEGY=LATEST_SNAPSHOT.
+#   MAVEN_SETTINGS       path to YOUR settings.xml, used verbatim. Put your Exchange <server>
+#                        credentials (id anypoint-exchange-v3) there.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-# Parse args: an optional --stage flag plus the project dir (in any order).
-STAGE=0
-PROJECT_ARG=""
-for a in "$@"; do
-  case "$a" in
-    --stage) STAGE=1 ;;
-    *) PROJECT_ARG="$a" ;;
-  esac
-done
-PROJECT_DIR="$(cd "${PROJECT_ARG:-$PWD}" && pwd)"
-
-# With --stage, build the staged versionless tree instead of the given dir. If the caller
-# already pointed us at the staging dir, use it as-is. Without --stage, build the given dir.
-if [ "${STAGE}" -eq 1 ] && [ "$(basename "${PROJECT_DIR}")" != "versionless-staging" ]; then
-  if [ -f "${PROJECT_DIR}/target/versionless-staging/pom.xml" ]; then
-    PROJECT_DIR="${PROJECT_DIR}/target/versionless-staging"
-    echo "==> Using staged versionless tree: ${PROJECT_DIR}"
-  else
-    echo "ERROR: --stage given but no staged tree at ${PROJECT_DIR}/target/versionless-staging/pom.xml" >&2
-    echo "       Run the switch with --stage first, or omit --stage to build the source tree." >&2
-    exit 1
-  fi
-fi
+PROJECT_DIR="$(cd "${1:-$PWD}" && pwd)"
 
 if [ ! -f "${PROJECT_DIR}/pom.xml" ]; then
   echo "ERROR: no pom.xml in ${PROJECT_DIR} — not a Mule project root." >&2
   exit 1
 fi
 
-os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-arch="$(uname -m)"; case "${arch}" in arm64|aarch64) arch="arm64";; x86_64|amd64) arch="x86_64";; esac
-BIN_DIR="${SKILL_DIR}/bin/${os}-${arch}"
-EXCHANGE="${SKILL_DIR}/exchange-stub"
+# The build binaries live in the cache setup.sh populated; re-locate them here.
+RUNTIME_TOOLS_VERSION="${RUNTIME_TOOLS_VERSION:-0.0.9-pvt-tzeree-internal-nexus-multiplatform-136cf0-SNAPSHOT}"
+TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
+DGEN="$(find "${TOOLS_CACHE}" -type f -name descriptor-gen 2>/dev/null | head -1 || true)"
+MAST="$(find "${TOOLS_CACHE}" -type f -name mule-ast 2>/dev/null | head -1 || true)"
+if [ -z "${DGEN}" ] || [ -z "${MAST}" ]; then
+  echo "ERROR: descriptor-gen / mule-ast not found under ${TOOLS_CACHE} — run scripts/setup.sh first." >&2
+  exit 1
+fi
 
-for bin in descriptor-gen mule-ast; do
-  [ -x "${BIN_DIR}/${bin}" ] || { echo "ERROR: ${BIN_DIR}/${bin} missing — run scripts/setup.sh first." >&2; exit 1; }
-done
+VALIDATOR_VERSION="${VERSIONLESS_VALIDATOR_VERSION:-0.1.0}"
+VALIDATOR_REPO="${VERSIONLESS_VALIDATOR_REPO:-https://repository.mulesoft.org/nexus/content/repositories/releases}"
+
+SETTINGS_ARG=()
+SETTINGS_TMP=""
+cleanup() { [ -n "${SETTINGS_TMP}" ] && rm -f "${SETTINGS_TMP}"; return 0; }
+trap cleanup EXIT
+CONNECTOR_ARGS=()
+if [ -n "${CONNECTOR_REPOSITORY_URL:-}" ]; then
+  # Optional internal connector repo (dev builds). Credentials via ${env.*} so they never hit disk.
+  CONNECTOR_ARGS+=("-DconnectorRepositoryUrl=${CONNECTOR_REPOSITORY_URL}"
+                   "-DconnectorRepositoryIds=${CONNECTOR_REPOSITORY_IDS:-versionless-connectors}")
+  if [ -z "${MAVEN_SETTINGS:-}" ]; then
+    SETTINGS_TMP="$(mktemp -t versionless-settings.XXXXXX.xml)"; chmod 600 "${SETTINGS_TMP}"
+    cat > "${SETTINGS_TMP}" <<XML
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+  <servers>
+    <server>
+      <id>${CONNECTOR_REPOSITORY_IDS:-versionless-connectors}</id>
+      <username>\${env.NEXUS_USERNAME}</username>
+      <password>\${env.NEXUS_PASSWORD}</password>
+    </server>
+  </servers>
+</settings>
+XML
+    SETTINGS_ARG=(-s "${SETTINGS_TMP}")
+  fi
+fi
+[ -n "${CONNECTOR_VERSION_STRATEGY:-}" ] && CONNECTOR_ARGS+=("-DconnectorVersionStrategy=${CONNECTOR_VERSION_STRATEGY}")
+if [ -n "${MAVEN_SETTINGS:-}" ]; then
+  [ -f "${MAVEN_SETTINGS}" ] || { echo "ERROR: MAVEN_SETTINGS not found: ${MAVEN_SETTINGS}" >&2; exit 1; }
+  SETTINGS_ARG=(-s "${MAVEN_SETTINGS}")
+fi
 
 echo "==> Packaging ${PROJECT_DIR}"
-echo "    binaries:     ${BIN_DIR}"
-echo "    exchange stub: file://${EXCHANGE}"
+echo "    descriptor-gen:  ${DGEN}"
+echo "    mule-ast:        ${MAST}"
+echo "    validator:       ${VALIDATOR_VERSION} from ${VALIDATOR_REPO}"
+echo "    connectors:      ${CONNECTOR_REPOSITORY_URL:-Anypoint Exchange (plugin default)}"
 
-# The plugin resolves the two build-time CLIs by absolute path (-D) and fetches connector
-# extension-model.json from the bundled file:// exchange stub — no PATH mutation, no network.
-# TODO: -DconnectorExchangeBase and exchange-stub/ only work with the bundled 4.11.0-SNAPSHOT plugin. The released
-# plugin (mule-maven-plugin PR #1107) ignores this flag and resolves connectors as Maven artifacts
-# (org.mule.versionless.connectors:<artifactId>, classifiers connector-versionless + release-manifest) from
-# -DconnectorRepositoryIds (default anypoint-exchange-v3). Switch to that, and remove exchange-stub/, once
-# mule-maven-plugin 4.11.0 is on public Nexus and the connector bundles are published.
-( cd "${PROJECT_DIR}" && mvn clean package \
-    -DdescriptorGenBinary="${BIN_DIR}/descriptor-gen" \
-    -DmuleAstBinary="${BIN_DIR}/mule-ast" \
-    -DconnectorExchangeBase="file://${EXCHANGE}" )
+( cd "${PROJECT_DIR}" && mvn clean package ${SETTINGS_ARG[@]+"${SETTINGS_ARG[@]}"} \
+    -DdescriptorGenBinary="${DGEN}" \
+    -DmuleAstBinary="${MAST}" \
+    -DswitchValidatorVersion="${VALIDATOR_VERSION}" \
+    -DswitchValidatorRepositoryUrl="${VALIDATOR_REPO}" \
+    ${CONNECTOR_ARGS[@]+"${CONNECTOR_ARGS[@]}"} )
 
 JAR="$(ls -1 "${PROJECT_DIR}"/target/*-mule-application-versionless.jar 2>/dev/null | head -1 || true)"
 if [ -z "${JAR}" ]; then

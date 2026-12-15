@@ -9,9 +9,7 @@
     "*/lib/**",
     "*/references/**",
     "*/templates/**",
-    "*/bin/**",
     "*/m2-plugin/**",
-    "*/exchange-stub/**",
     "*/example-app/**",
     "*/*.sh",
     "LICENSE.txt"

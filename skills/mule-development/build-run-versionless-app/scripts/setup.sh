@@ -6,7 +6,10 @@
 #
 # Part of build-run-versionless-app skill.
 #
-# Make mule-maven-plugin resolvable by Maven, then verify the bundled native binaries can run. Idempotent.
+# Make mule-maven-plugin resolvable by Maven (public Nexus release, or the bundled snapshot), then pull the
+# build-time native tools (descriptor-gen, mule-ast) from the internal Nexus (not on public Nexus). Idempotent.
+# Connectors and the switch validator are NOT fetched here: build.sh lets the plugin resolve them
+# (connectors from Anypoint Exchange, the validator from public Nexus).
 #
 # mule-maven-plugin is one artifact: its modules (mule-packager, which builds the versionless package,
 # mule-classloader-model, mule-deployer, mule-artifact-tools) are released with it under the same version and
@@ -89,44 +92,47 @@ else
   echo "    resolved from public Nexus into ${PLUGIN_DST}"
 fi
 
-# Detect the host platform and confirm a matching binary set is bundled.
-os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-arch="$(uname -m)"
-case "${arch}" in
-  arm64|aarch64) arch="arm64" ;;
-  x86_64|amd64)  arch="x86_64" ;;
-esac
-BIN_DIR="${SKILL_DIR}/bin/${os}-${arch}"
+# ---- 2. runtime tools (descriptor-gen + mule-ast) from Nexus ------------------------------
+# Snapshots are stamped per branch+build; there is no "latest", so a version is pinned here.
+# Override RUNTIME_TOOLS_VERSION to point at the current published runtime-tools build
+# (browse the GAV dir at
+#  $NEXUS_SNAPSHOTS_URL/org/mule/tools/versionless/versionless-runtime-tools/ to find it).
+RUNTIME_TOOLS_VERSION="${RUNTIME_TOOLS_VERSION:-0.0.9-pvt-tzeree-internal-nexus-multiplatform-136cf0-SNAPSHOT}"
+TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
+RESOLVE="${SKILL_DIR}/scripts/resolve-runtime-tools.sh"
 
-echo "==> Verifying native binaries for ${os}-${arch}"
-if [ ! -d "${BIN_DIR}" ]; then
-  echo "ERROR: no bundled binaries for this platform (${os}-${arch})." >&2
-  echo "       Bundled platforms: $(cd "${SKILL_DIR}/bin" && ls -1 | tr '\n' ' ')" >&2
-  echo "       Rebuild from the mule-versionless repo (see SKILL.md 'Unsupported platform')." >&2
+[ -x "${RESOLVE}" ] || { echo "ERROR: ${RESOLVE} missing or not executable." >&2; exit 1; }
+
+echo "==> Resolving versionless-runtime-tools ${RUNTIME_TOOLS_VERSION} from Nexus"
+if [ -z "${RUNTIME_TOOLS_ZIP:-}" ] && [ -z "${NEXUS_USERNAME:-}" ] && [ ! -f "${HOME}/.netrc" ]; then
+  echo "WARNING: NEXUS_USERNAME is unset and no ~/.netrc — the Nexus fetch will 401." >&2
+  echo "         Export NEXUS_USERNAME/NEXUS_PASSWORD (VPN required), or set RUNTIME_TOOLS_ZIP" >&2
+  echo "         to a local runtime-tools ZIP for an offline setup." >&2
+fi
+# resolve-runtime-tools.sh picks this host's classifier and unpacks into --out-dir, verifying
+# sha256 and caching the ZIP. It honors RUNTIME_TOOLS_ZIP (local override) and NEXUS_* creds.
+"${RESOLVE}" --version "${RUNTIME_TOOLS_VERSION}" --out-dir "${TOOLS_CACHE}"
+
+# Locate the two build-time binaries anywhere in the unpacked tree and make them executable
+# (a ZIP does not always preserve the exec bit).
+DGEN="$(find "${TOOLS_CACHE}" -type f -name descriptor-gen 2>/dev/null | head -1 || true)"
+MAST="$(find "${TOOLS_CACHE}" -type f -name mule-ast 2>/dev/null | head -1 || true)"
+if [ -z "${DGEN}" ] || [ -z "${MAST}" ]; then
+  echo "ERROR: the runtime-tools ZIP did not contain descriptor-gen and mule-ast." >&2
+  echo "       Unpacked under ${TOOLS_CACHE}. Check the classifier/version." >&2
   exit 1
 fi
-for bin in descriptor-gen mule-ast mule-server; do
-  if [ ! -x "${BIN_DIR}/${bin}" ]; then
-    echo "ERROR: missing or non-executable binary: ${BIN_DIR}/${bin}" >&2
-    exit 1
-  fi
-done
-# The runtime dlopens connectors from bin/<os>-<arch>/connectors/ at deploy time (deploy-run.sh
-# points MULE_CONNECTOR_DIR here). An app that declares a connector fails to deploy without it.
-CONNECTOR_DIR="${BIN_DIR}/connectors"
-if [ ! -d "${CONNECTOR_DIR}" ] || [ -z "$(ls -A "${CONNECTOR_DIR}" 2>/dev/null)" ]; then
-  echo "WARNING: no bundled runtime connectors in ${CONNECTOR_DIR}." >&2
-  echo "         Apps that declare a connector (e.g. HTTP) will fail to deploy with" >&2
-  echo "         'app requires connectors not installed on this host'. Rebuild them per" >&2
-  echo "         SKILL.md 'Unsupported platform'." >&2
-fi
+chmod +x "${DGEN}" "${MAST}" 2>/dev/null || true
 
-# descriptor-gen core needs no input — the cheapest end-to-end proof a binary runs on this host.
-smoke="$(mktemp -d)"
-trap 'rm -rf "${smoke}"' EXIT
-if ! "${BIN_DIR}/descriptor-gen" core --out-dir "${smoke}" >/dev/null 2>&1; then
-  echo "ERROR: '${BIN_DIR}/descriptor-gen' failed to run on this host." >&2
-  echo "       Likely an OS/arch mismatch — rebuild per SKILL.md 'Unsupported platform'." >&2
+echo "==> Verifying the build binaries run on this host"
+# The plugin at 8b62aa54 never shells out to 'descriptor-gen core' (the runtime binaries own
+# the core model now), so the cheapest proof the binary is runnable on this OS/arch is --help.
+if ! "${DGEN}" --help >/dev/null 2>&1; then
+  echo "ERROR: '${DGEN}' failed to run on this host — likely an OS/arch mismatch." >&2
+  exit 1
+fi
+if ! "${MAST}" --help >/dev/null 2>&1; then
+  echo "ERROR: '${MAST}' failed to run on this host — likely an OS/arch mismatch." >&2
   exit 1
 fi
 
@@ -135,5 +141,8 @@ command -v mvn  >/dev/null 2>&1 || { echo "ERROR: mvn not found on PATH (need Ma
 command -v java >/dev/null 2>&1 || { echo "ERROR: java not found on PATH (need JDK 17)." >&2; exit 1; }
 
 echo ""
-echo "Setup complete. Binaries: ${BIN_DIR}"
+echo "Setup complete."
+echo "  plugin:         ~/.m2 (mule-maven-plugin ${VERSION})"
+echo "  descriptor-gen: ${DGEN}"
+echo "  mule-ast:       ${MAST}"
 echo "Next: scripts/build.sh <project-dir>"

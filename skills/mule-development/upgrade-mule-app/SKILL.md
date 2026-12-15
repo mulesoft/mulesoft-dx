@@ -87,7 +87,7 @@ This skill ships small Node.js (ESM, zero-dep) scripts under `scripts/`. Invoke 
 | `scripts/resolve_jdk.mjs` | Step 3 & Phase 2 — ensure a JDK for a given Java **major** is available and report a usable `JAVA_HOME`. Resolves major → full build string (e.g. `8` → `8.0.472_8`) via `dx mule runtime list` (matrix-file fallback), reuses an already-installed JDK under the Anypoint Code Builder java dir, and downloads only when none is present. MAY download (network) unless `--no-download` | `tmp/resolve-jdk-<major>.json` (contains `major`, `requestedBuild`, `javaHome`, `javaBin`, `source`, `downloaded`, `available`, `errors[]`, ...) |
 | `scripts/detect_current_mmp_version.mjs` | Step 3c (pre-build) — detect the app's **current** `mule-maven-plugin` version (read from the child `pom.xml` then its local parent chain, `${...}` resolved) so Step 3c knows whether to bump MMP for the baseline. Sets `needsPluginBump: true` when the current MMP is < 4.x (3.x can't run on the required Maven 3.9.x → bump to latest 4.x for the baseline build only). Detects the MMP version only; Maven compatibility is owned by the Step 1 Maven-3.9.x pre-req. Validation-ONLY; no download, no mutation | `tmp/current-mmp.json` (contains `pluginVersion`, `pluginMajor`, `pluginDefinedIn`, `needsPluginBump`, `errors[]`, `warnings[]`, ...) |
 | `scripts/set_plugin_version.mjs` | Step 3c **Case B** (literal MMP) — deterministically set a plugin's hardcoded `<version>` in `pom.xml` when `-D` can't override it. Matches the plugin block by `artifactId` (+ `groupId` when declared) and rewrites only that block's `<version>`, whitespace/tab-agnostic; leaves `${property}` versions untouched (that's the `-D` Case-A path) and safely handles POMs with multiple plugin blocks (build/plugins + pluginManagement). Callers revert the pom after the throwaway baseline build. Exit 0 on edit/no-op, 1 on not-found/error | stdout JSON `{artifactId, version, groupId, edits[]}` (mutates `pom.xml`) |
-| `scripts/classify_mvn_failure.mjs` | Steps 16.1 / 17 — classify a FAILED `mvn` log by whose credential was rejected (`exchange-auth` = CLI session expired; `mulesoft-ee-auth` / `other-repo-auth` = the user's own repo credentials are needed, so stop instead of spending a retry). Reads `[ERROR]` lines only | JSON on stdout: `kind`, `repoId`, `url`, `artifact`, `hint` |
+| `scripts/classify_mvn_failure.mjs` | Steps 3c / 16.1 / 17 — classify a FAILED `mvn` log by whose credential was rejected (`exchange-auth` = CLI session expired; `mulesoft-ee-auth` / `other-repo-auth` = the user's own repo credentials are needed, so stop instead of spending a retry). Reads `[ERROR]` lines and unprefixed stack-trace lines (`Caused by: …`), not `[INFO]` / `[WARNING]` chatter | JSON on stdout: `kind`, `repoId`, `url`, `artifact`, `hint` |
 | `scripts/fingerprint_mvn_failure.mjs` | Steps 16 / 17 — repeat guard: compare a FAILED `mvn` log (`build-<N>.log` / `munit-<N>.log`) with the previous attempt's and report whether the same failure came back unchanged. Keeps its state in `fingerprints.jsonl` next to the logs; credential failures are skipped. Does not change the retry caps | JSON on stdout: `verdict` (`new` / `repeat` / `halt` / `none`), `occurrence`, `kind`, `signature`, `summary[]`, `hint`; writes `tmp/mvn-failures/fingerprints.jsonl` |
 | `scripts/resolve_runtime.mjs` | Step 13 — ensure the **target** Mule Runtime distribution is present and report its `runtimePath`. Reuses an installed `mule-enterprise-standalone-<version>` under the Anypoint Code Builder runtime dir, else downloads it via `dx mule runtime download` — only if `dx mule runtime list` offers that version. MAY download (network) unless `--no-download`. Never sets a runtime path | `tmp/resolve-runtime-<version>.json` (contains `version`, `resolvedVersion`, `runtimePath`, `source`, `downloaded`, `available`, `errors[]`, ...) |
 | `scripts/resolve_target_versions.mjs` | Step 4 — determine the recommended upgrade target (in-channel: highest minor, latest patch, latest non-EOL Java) from the current versions + live `dx mule runtime list`, and validate a user-requested target (`TARGET_MULE`/`TARGET_JAVA`) against the locked policy. Advisory — always exits 0; caller branches on fields | `tmp/target-versions.json` (contains `currentMule`, `currentJava`, `channel`, `options[]`, `requestedTarget` {`accepted`, `mule`, `java`, `reasonCode`, `reason`, `crossChannel`, `warning`, `belowRecommended`, `note`}, `requestedJavaOnly` {`java`, `supported`, `supportedJavas[]`, `recommendedMule`, `recommendedJava`, `note`}, `nothingToUpgrade`, `needsUserPrompt`, `warnings[]`, ...) |
@@ -318,14 +318,14 @@ Two cases, by how the pom pins the plugin version:
 - **Case A — version is a property** (e.g. `<version>${mule.maven.plugin.version}</version>`): override on the command line, **no file change**:
   ```bash
   JAVA_HOME=$(jq -r .javaHome tmp/resolve-jdk-<major>.json) \
-    mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} clean package -Dmule.maven.plugin.version="$MMP"
+    mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} clean package -Dmule.maven.plugin.version="$MMP" 2>&1 | tee tmp/baseline-build.log
   node scripts/cleanup_maven_settings.mjs "$MVN_SETTINGS"
   ```
 - **Case B — version is a literal** (e.g. `<version>3.5.4</version>`): a `-D` flag cannot override a hardcoded plugin version, so the pom must be edited. **Do not hand-edit with `Edit`/`sed`** — tab-indented poms and multiple `mule-maven-plugin` blocks (build/plugins + pluginManagement) make that error-prone. Use the deterministic writer, which rewrites only the `<version>` inside the matched plugin block(s), whitespace-agnostic:
   ```bash
   cp pom.xml tmp/pom.baseline.bak
   node scripts/set_plugin_version.mjs mule-maven-plugin "$MMP" . --group-id org.mule.tools.maven
-  JAVA_HOME=$(jq -r .javaHome tmp/resolve-jdk-<major>.json) mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} clean package
+  JAVA_HOME=$(jq -r .javaHome tmp/resolve-jdk-<major>.json) mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} clean package 2>&1 | tee tmp/baseline-build.log
   node scripts/cleanup_maven_settings.mjs "$MVN_SETTINGS"
   cp tmp/pom.baseline.bak pom.xml   # ALWAYS revert — on success AND failure. The real bump happens in Phase 2 after approval.
   ```
@@ -334,15 +334,37 @@ Two cases, by how the pom pins the plugin version:
 For a 4.x MMP with no bump needed, just run the build with the resolved `JAVA_HOME` (one `mvn` invocation, nothing else in the response):
 
 ```bash
-JAVA_HOME=$(jq -r .javaHome tmp/resolve-jdk-<major>.json) mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} clean package
+JAVA_HOME=$(jq -r .javaHome tmp/resolve-jdk-<major>.json) mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} clean package 2>&1 | tee tmp/baseline-build.log
 node scripts/cleanup_maven_settings.mjs "$MVN_SETTINGS"
 ```
 
 Branch on the result:
 
 - **`BUILD SUCCESS`** → baseline established (Case B: confirm the pom was reverted). Continue to Step 4.
-- **Build fails with `401` / `Unauthorized` / `Not authorized to access`** → this is an expired Anypoint CLI session, not a baseline defect. In Case B, revert the pom first. Ask the user for permission to re-authenticate the Anypoint CLI, then retry the same build once they confirm.
-- **Build fails otherwise** → STOP. In Case B, **revert the pom first**, then surface the failure. Inform the user the app must build cleanly on its current versions (with a compatible toolchain) before an upgrade can proceed. Do not attempt upgrade edits to fix a pre-existing baseline failure.
+- **Build fails** → in Case B, **revert the pom first**, in every branch below. Then **classify before deciding anything** — the `mvn` output is already in `tmp/baseline-build.log`; run `node <skill-dir>/scripts/classify_mvn_failure.mjs tmp/baseline-build.log` (JSON: `kind`, `repoId`, `url`, `artifact`, `hint`). A `401` is not always an expired session: on older runtimes the baseline's MUnit run downloads the Mule runtime from MuleSoft's private Nexus, and that rejection looks the same in the log. Branch on `kind`:
+  - `exchange-auth` → expired Anypoint CLI session, not a baseline defect. Ask the user for permission to re-authenticate the Anypoint CLI, then retry the baseline build once they confirm (see **Retrying the baseline build** below).
+  - `mulesoft-ee-auth` / `other-repo-auth` → **not** an expired session, and re-authenticating the Anypoint CLI cannot fix it. Tell the user plainly which repository rejected the build (`repoId`, `url`) and which artifact it was refusing (`artifact`), and that Maven needs **their own** credentials for that repository, as a `<server>` entry whose `<id>` equals the `repoId` in `~/.m2/settings.xml` (show the classifier's `hint` verbatim; Enterprise repository credentials come from MuleSoft Support). Never edit their `settings.xml`, and do not create, guess, copy or reuse credentials (see the guardrails in Step 17). Then ask via `AskUserQuestion` (not free-text):
+
+    > **AskUserQuestion** — header `Repository credentials`, question *"The baseline build was rejected by repository **{repoId}** ({url}) while downloading **{artifact}**. That repository needs your own credentials in `~/.m2/settings.xml`. How do you want to proceed?"*
+    > Options:
+    > - **I've added the credentials — retry** — rebuild the baseline once (see **Retrying the baseline build** below). If it is rejected again, ask again. This loop is user-driven: every round needs the user to choose retry, so it has no retry cap, and **Stop the upgrade** is always on offer.
+    > - **Stop the upgrade** — the user will add the credentials first.
+  - `none` → not an auth problem; do **not** call it an expired session. STOP and show the user the relevant excerpt of `tmp/baseline-build.log`. Inform the user the app must build cleanly on its current versions (with a compatible toolchain) before an upgrade can proceed. Do not attempt upgrade edits to fix a pre-existing baseline failure.
+
+**Retrying the baseline build** (used by the `exchange-auth` branch and the credentials-retry option). A retry re-runs the whole sequence, not just `mvn`:
+
+1. Only if the baseline needed an MMP bump (Case A or B): `MMP=$(cat tmp/latest-mmp.txt)` — shell variables from the earlier call may no longer exist, and an empty `$MMP` would silently build without the bump.
+2. Case B only: re-apply the bump with `node <skill-dir>/scripts/set_plugin_version.mjs mule-maven-plugin "$MMP" . --group-id org.mule.tools.maven`.
+3. `MVN_SETTINGS=$(node <skill-dir>/scripts/write_maven_settings.mjs | jq -r '.path // empty')` — a fresh settings copy.
+4. The same `mvn` command as above (Case A keeps its `-Dmule.maven.plugin.version="$MMP"`), with `2>&1 | tee tmp/baseline-build.log`.
+5. `node <skill-dir>/scripts/cleanup_maven_settings.mjs "$MVN_SETTINGS"`.
+6. Case B only: revert the pom (`cp tmp/pom.baseline.bak pom.xml`).
+
+Then read the retry's result exactly like the first build: `BUILD SUCCESS` → continue to Step 4; a failure → classify the new `tmp/baseline-build.log` and branch on `kind` again.
+
+Step 3 is not optional: `cleanup_maven_settings.mjs` deletes the temp settings copy after every build, so the previous `$MVN_SETTINGS` path no longer exists on a retry. A copy generated before the user edited `~/.m2/settings.xml` or re-authenticated would also lack their change (MUnit forwards the session's `-s` file to its embedded container, so that copy is what its runtime download uses).
+
+`2>&1 | tee` makes `$?` the exit status of `tee`, not `mvn`. Decide from `BUILD SUCCESS` in the output, never from `$?`.
 
 ---
 
@@ -1421,7 +1443,7 @@ Bounded recovery loop with a **5-retry** cap. `mvn clean package -DskipTests` BU
 
 **Classify** into one of these classes and fix from the cited metadata:
 
-0. **auth failure (not a code defect)** — a 401/403 while Maven transfers an artifact. **Classify it before anything else** — save the raw output to the attempt log, then run `node <skill-dir>/scripts/classify_mvn_failure.mjs tmp/mvn-failures/build-<attempt>.log` (JSON: `kind`, `repoId`, `url`, `artifact`, `hint`). It only reads `[ERROR]` lines, so the harmless `401`s Maven logs on healthy builds (`(401 kB at 2.0 MB/s)`, `flows.xml:[401,25]`, an ignored anonymous 401 from an EE repo) are not auth failures. No code edit fixes any of these and **none counts against the 5-retry budget**:
+0. **auth failure (not a code defect)** — a 401/403 while Maven transfers an artifact. **Classify it before anything else** — save the raw output to the attempt log, then run `node <skill-dir>/scripts/classify_mvn_failure.mjs tmp/mvn-failures/build-<attempt>.log` (JSON: `kind`, `repoId`, `url`, `artifact`, `hint`). It only reads `[ERROR]` lines and unprefixed stack-trace lines (`Caused by: …`), not `[INFO]` / `[WARNING]` chatter, so the harmless `401`s Maven logs on healthy builds (`(401 kB at 2.0 MB/s)`, `flows.xml:[401,25]`, an ignored anonymous 401 from an EE repo) are not auth failures. No code edit fixes any of these and **none counts against the 5-retry budget**:
    - `exchange-auth` — the Anypoint CLI session expired (`write_maven_settings.mjs` can only forward whatever credential the live session reports). Tell the user, and ask permission to re-authenticate the Anypoint CLI (the credentials are set as in Prerequisites; the user may need to do it themselves). Retry `mvn` only after they confirm.
    - `mulesoft-ee-auth` / `other-repo-auth` — a **different** repository (e.g. MuleSoft's `private` / `releases-ee` Nexus) rejected the build. Re-logging in does NOT help: those repos need the user's own Enterprise repository credentials in `~/.m2/settings.xml`, and the Exchange token is not accepted there. Stop, show the user the `hint` from the classifier verbatim, and wait. Do not re-authenticate the CLI, and do not create, guess, copy or reuse credentials (see the guardrails in Step 17).
 1. **attribute-rename** — `cvc-complex-type.3.2.2` "Attribute '<X>' is not allowed to appear in element '<prefix:op>'". Fix source: `tmp/connector-metadata/<nick>-new-<op>.json` → `.attributes[].attributeName`. Recovery: find a plausible NEW attribute (Levenshtein-close or same semantic role) and edit the site; if the plan already picked a mapping, apply the plan's. Common case: `http:listener` `method="X"` → `allowedMethods="X"` (the rename applies to the listener **source** only — `http:request` keeps `method`, so do not touch request sites).
@@ -1704,7 +1726,7 @@ node <skill-dir>/scripts/detect_current_mmp_version.mjs .
 
 # Step 3c — baseline build on the resolved JAVA_HOME (must be BUILD SUCCESS)
 MVN_SETTINGS=$(node <skill-dir>/scripts/write_maven_settings.mjs | jq -r '.path // empty')
-JAVA_HOME=$(jq -r .javaHome tmp/resolve-jdk-<major>.json) mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} clean package
+JAVA_HOME=$(jq -r .javaHome tmp/resolve-jdk-<major>.json) mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} clean package 2>&1 | tee tmp/baseline-build.log
 node <skill-dir>/scripts/cleanup_maven_settings.mjs "$MVN_SETTINGS"
 
 # Step 4 — recommend a target (writes tmp/target-versions.json)

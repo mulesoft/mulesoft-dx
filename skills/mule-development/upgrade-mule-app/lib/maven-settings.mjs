@@ -466,11 +466,39 @@ export function looksLikeAuthFailure(mvnOutput) {
 // `[INFO] Downloading from <repo>` for every attempt, and an anonymous 401 from
 // an EE repo is routinely logged and then ignored when another repo serves the
 // artifact — a build that passes must not look like a credential failure.
+//
+// Embedded-runtime failures (e.g. munit-maven-plugin resolving the runtime BOM
+// for an older Mule version) are different: Maven does not print them as
+// `[ERROR]` lines. The child JVM's stack trace is copied into the log verbatim,
+// with `Caused by: ...` and the top-level `pkg.SomeException: ...` line at
+// column 0. Maven's own output is always `[LEVEL]`-prefixed, but a logger that
+// prints a throwable (e.g. log4j after a `WARN` line) also leaves its stack
+// trace at column 0 — and that can be a failed-then-recovered transfer, not the
+// reason the build failed. So those stack-trace lines are trusted only when the
+// log says the embedded container itself failed to boot (TERMINAL_EMBEDDED_RE),
+// and only for the repo-specific kinds — NOT for the bare no-repo Exchange
+// fallback below: a stack trace that merely mentions `status code: 401` with no
+// repository (an app under test logging a downstream 401, say) says nothing
+// about whose credential failed.
 const STATUS_RE = /status code:?\s*(401|403)|Return code is:?\s*(401|403)|\b(401|403)\s+(?:Unauthorized|Forbidden)\b/i;
 // `Could not transfer artifact g:a:t:v from/to <id> (<url>): status code: 401 ...`
 const TRANSFER_RE = /Could not transfer (?:artifact|metadata) (\S+) from\/to (\S+) \((https?:\/\/[^)\s]+)\)/i;
 // `Failed to transfer file <url> with status code 401` (plugin resolution form)
 const TRANSFER_URL_RE = /Failed to transfer file:?\s*(https?:\/\/\S+?)(?:\s+with)?\s+(?:return code|status code)/i;
+
+// Maven's own error output: `[ERROR]` lines plus indented
+// `Caused by`/`Failed to`/`Could not` continuation lines.
+const ERROR_LINE_RE = /^\[ERROR\]|^\s+(?:Caused by|Failed to|Could not)/;
+// Unprefixed (column-0) stack-trace lines, i.e. `Caused by: ...` or a top-level
+// `org.x.SomeException: ...`. Maven's own output always starts with a `[LEVEL]`
+// prefix, so [INFO]/[WARNING] download chatter never matches here.
+const STACK_LINE_RE = /^(?:Caused by:|[\w$]+(?:\.[\w$]+)+(?:Exception|Error):)/;
+
+// The embedded container failing to boot is what makes a stack-trace transfer
+// failure the cause of the build failure rather than a handled one. Deliberately
+// NOT "a munit-maven-plugin goal failed": an ordinary MUnit test failure names
+// the same plugin, so that would open the gate for unrelated failures.
+const TERMINAL_EMBEDDED_RE = /Cannot start embedded container|Could not find embedded container bom artifact/;
 
 function hostAndPath(url) {
   try {
@@ -503,8 +531,10 @@ function repoKind(repoId, url) {
  */
 export function classifyMavenFailure(mvnOutput) {
   const text = String(mvnOutput || '');
-  const errorLines = text.split('\n').filter((l) => /^\[ERROR\]/.test(l) || /^\s+(?:Caused by|Failed to|Could not)/.test(l));
-  for (const line of errorLines) {
+  const lines = text.split('\n');
+  const errorLines = lines.filter((l) => ERROR_LINE_RE.test(l));
+  const stackLines = TERMINAL_EMBEDDED_RE.test(text) ? lines.filter((l) => STACK_LINE_RE.test(l)) : [];
+  for (const line of [...errorLines, ...stackLines]) {
     if (!STATUS_RE.test(line)) continue;
     const m = TRANSFER_RE.exec(line);
     if (m) {
@@ -519,6 +549,7 @@ export function classifyMavenFailure(mvnOutput) {
     }
   }
   // A 401 with no parsable repo: keep the legacy behaviour (Exchange session).
+  // Deliberately errorLines only — see the stack-trace note above.
   if (errorLines.some((l) => AUTH_FAILURE_RE.test(l))) {
     return { kind: 'exchange-auth', repoId: null, url: null, artifact: null, hint: authHint('exchange-auth') };
   }

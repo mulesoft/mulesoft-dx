@@ -560,6 +560,107 @@ test('classifyMavenFailure: a bare legacy 401 with no repo falls back to exchang
   assert.equal(classifyMavenFailure('[INFO] Return code is: 401, ReasonPhrase: Unauthorized.').kind, 'none');
 });
 
+// Trimmed, secret-scrubbed excerpt of a real baseline-build log (batch-template on
+// Mule 4.3.0): munit-maven-plugin's embedded container cannot download the
+// runtime BOM from the private `studio` group. Maven prints none of this as an
+// `[ERROR]` line — the child JVM's stack trace is copied in with `Caused by:` at
+// column 0 — and the only `[ERROR]` lines say "Build Failed" with no 401.
+const MUNIT_EMBEDDED_BOM_401_LOG = [
+  '[INFO] --- munit:2.2.5:test (test) @ batch-template ---',
+  '[INFO] Running MULE_EE with version 4.3.0-20200824',
+  'java.lang.IllegalStateException: Cannot start embedded container',
+  '\tat org.mule.runtime.module.embedded.internal.DefaultEmbeddedContainerBuilder$1.start(DefaultEmbeddedContainerBuilder.java:169)',
+  'Caused by: java.lang.IllegalArgumentException: Could not find embedded container bom artifact',
+  '\tat org.mule.runtime.module.embedded.internal.MavenContainerClassLoaderFactory.create(MavenContainerClassLoaderFactory.java:83)',
+  'Caused by: org.mule.maven.client.api.BundleDependenciesResolutionException: org.eclipse.aether.resolution.ArtifactResolutionException: Could not transfer artifact com.mulesoft.mule.distributions:mule-runtime-impl-bom:pom:4.3.0-20200824 from/to studio (https://repository.mulesoft.org/nexus/content/groups/studio): status code: 401, reason phrase: Unauthorized (401)',
+  'Caused by: org.eclipse.aether.transfer.ArtifactTransferException: Could not transfer artifact com.mulesoft.mule.distributions:mule-runtime-impl-bom:pom:4.3.0-20200824 from/to studio (https://repository.mulesoft.org/nexus/content/groups/studio): status code: 401, reason phrase: Unauthorized (401)',
+  'Caused by: org.apache.http.client.HttpResponseException: status code: 401, reason phrase: Unauthorized (401)',
+  '\tat org.eclipse.aether.transport.http.HttpTransporter.handleStatus(HttpTransporter.java:466)',
+  '[ERROR] An error occurred: java.lang.IllegalStateException: Cannot start embedded container',
+  '[INFO] BUILD FAILURE',
+  '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.2.5:test (test) on project batch-template: Build Failed: There was an error running MUnit tests -> [Help 1]',
+].join('\n');
+
+test('classifyMavenFailure: column-0 stack-trace "Caused by" 401 from the studio group is mulesoft-ee-auth', () => {
+  const r = classifyMavenFailure(MUNIT_EMBEDDED_BOM_401_LOG);
+  assert.equal(r.kind, 'mulesoft-ee-auth');
+  assert.equal(r.repoId, 'studio');
+  assert.equal(r.url, 'https://repository.mulesoft.org/nexus/content/groups/studio');
+  assert.equal(r.artifact, 'com.mulesoft.mule.distributions:mule-runtime-impl-bom:pom:4.3.0-20200824');
+  assert.match(r.hint, /<id>studio<\/id>/);
+});
+
+test('classifyMavenFailure: a top-level column-0 exception line carrying the transfer failure is inspected too', () => {
+  const r = classifyMavenFailure([
+    'org.eclipse.aether.resolution.ArtifactResolutionException: Could not transfer artifact a:b:pom:1 from/to MuleRepository (https://repository.mulesoft.org/nexus-ee/content/repositories/releases-ee/): status code: 403, reason phrase: Forbidden (403)',
+    '[ERROR] An error occurred: java.lang.IllegalStateException: Cannot start embedded container',
+  ].join('\n'));
+  assert.equal(r.kind, 'mulesoft-ee-auth');
+  assert.equal(r.repoId, 'MuleRepository');
+});
+
+test('classifyMavenFailure: column-0 Exchange transfer 401 in a stack trace is exchange-auth', () => {
+  const r = classifyMavenFailure([
+    'Caused by: org.eclipse.aether.transfer.ArtifactTransferException: Could not transfer artifact a:b:pom:1 from/to anypoint-exchange-v3 (https://maven.anypoint.mulesoft.com/api/v3/maven): status code: 401, reason phrase: Unauthorized (401)',
+    '[ERROR] An error occurred: java.lang.IllegalStateException: Cannot start embedded container',
+  ].join('\n'));
+  assert.equal(r.kind, 'exchange-auth');
+});
+
+test('classifyMavenFailure: column-0 stack-trace 401 with no repository is NOT the bare Exchange fallback', () => {
+  // e.g. the app under test logged a downstream HTTP 401 — says nothing about whose credential failed.
+  assert.equal(classifyMavenFailure([
+    'Caused by: org.apache.http.client.HttpResponseException: status code: 401, reason phrase: Unauthorized (401)',
+    '\tat org.eclipse.aether.transport.http.HttpTransporter.handleStatus(HttpTransporter.java:466)',
+    '[ERROR] Failed to execute goal munit:test: Build Failed: There was an error running MUnit tests',
+  ].join('\n')).kind, 'none');
+});
+
+test('classifyMavenFailure: a log4j-prefixed WARN transfer 401 stays none', () => {
+  assert.equal(classifyMavenFailure([
+    'WARN  2026-12-10 11:41:41,170 [main] org.eclipse.aether: Could not transfer artifact a:b:pom:1 from/to studio (https://repository.mulesoft.org/nexus/content/groups/studio): status code: 401, reason phrase: Unauthorized (401)',
+    '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.2.5:test (test) on project p: Build Failed',
+  ].join('\n')).kind, 'none');
+});
+
+// The realistic shape of a handled transfer failure: log4j prints the prefixed WARN line and then
+// the throwable at column 0. The build then fails for an unrelated reason (MUnit test failures name
+// the same munit-maven-plugin as an embedded-container failure, so naming it must not open the gate).
+const HANDLED_EE_401_THEN_TEST_FAILURE = [
+  'WARN  2026-12-10 11:41:41,170 [main] org.eclipse.aether: Failed to resolve optional artifact',
+  'org.eclipse.aether.transfer.ArtifactTransferException: Could not transfer artifact a:b:pom:1 from/to MuleRepository (https://repository.mulesoft.org/nexus-ee/content/repositories/releases-ee/): status code: 401, reason phrase: Unauthorized (401)',
+  'Caused by: org.eclipse.aether.transfer.ArtifactTransferException: Could not transfer artifact a:b:pom:1 from/to MuleRepository (https://repository.mulesoft.org/nexus-ee/content/repositories/releases-ee/): status code: 401, reason phrase: Unauthorized (401)',
+  '[INFO] MUnit Run Summary',
+  '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.2.5:test (test) on project p: There are test failures',
+].join('\n');
+
+test('classifyMavenFailure: a handled transfer 401 whose throwable follows a WARN, then an unrelated MUnit test failure, is none', () => {
+  assert.equal(classifyMavenFailure(HANDLED_EE_401_THEN_TEST_FAILURE).kind, 'none');
+});
+
+test('classifyMavenFailure: CRLF line endings do not change the result (stack-trace hit and handled 401)', () => {
+  const crlf = (log) => log.split('\n').join('\r\n');
+  const hit = classifyMavenFailure(crlf(MUNIT_EMBEDDED_BOM_401_LOG));
+  assert.equal(hit.kind, 'mulesoft-ee-auth');
+  assert.equal(hit.repoId, 'studio');
+  assert.equal(classifyMavenFailure(crlf(HANDLED_EE_401_THEN_TEST_FAILURE)).kind, 'none');
+});
+
+test('classifyMavenFailure: harmless 401-looking text stays none in column-0 stack-trace form', () => {
+  const log = [
+    // XSD line/column reference
+    'Caused by: org.xml.sax.SAXParseException: flows.xml:[401,25] cvc-elt.1.a: Cannot find the declaration of element \'flow\'.',
+    // download-speed log
+    'Caused by: java.io.IOException: Downloaded org/x/y/1/y-1.jar (401 kB at 2.0 MB/s)',
+    // ignored anonymous 401 from an EE repo: Maven logs it with a [LEVEL] prefix, never at column 0
+    '[INFO] Downloading from MuleRepository: https://repository.mulesoft.org/nexus-ee/content/repositories/releases-ee/org/x/y/1/y-1.pom',
+    '[WARNING] Could not transfer artifact org.x:y:pom:1 from/to MuleRepository (https://repository.mulesoft.org/nexus-ee/content/repositories/releases-ee/): status code: 401, reason phrase: Unauthorized (401)',
+    '[INFO] Downloaded from MuleRepository: https://repository.mulesoft.org/nexus-ee/x.pom (401 kB at 2.0 MB/s)',
+    '[ERROR] Failed to execute goal munit:test: Build Failed: There was an error running MUnit tests',
+  ].join('\n');
+  assert.equal(classifyMavenFailure(log).kind, 'none');
+});
+
 // --- detectCredentialKind / findDuplicateServerIds ---------------------------
 
 test('detectCredentialKind is null with no CLI session and no acb_settings.xml', () => {

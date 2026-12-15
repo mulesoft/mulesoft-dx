@@ -41,7 +41,6 @@ if [ ! -f "${PROJECT_DIR}/pom.xml" ]; then
 fi
 
 # The build binaries live in the cache setup.sh populated; re-locate them here.
-RUNTIME_TOOLS_VERSION="${RUNTIME_TOOLS_VERSION:-0.0.9-pvt-tzeree-internal-nexus-multiplatform-136cf0-SNAPSHOT}"
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
 DGEN="$(find "${TOOLS_CACHE}" -type f -name descriptor-gen 2>/dev/null | head -1 || true)"
 MAST="$(find "${TOOLS_CACHE}" -type f -name mule-ast 2>/dev/null | head -1 || true)"

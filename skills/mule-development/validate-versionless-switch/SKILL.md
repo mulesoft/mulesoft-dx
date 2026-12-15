@@ -14,13 +14,13 @@ description: >
   upgrade-mule-app).
 license: Apache-2.0
 compatibility: >
-  Requires a JDK 17+ (found through JAVA_HOME, a standard install root, or PATH) and
+  Requires a JDK 17+ (no Node.js needed; found through JAVA_HOME, a standard install root, or PATH) and
   a Mule 4 project root (a dir with pom.xml and src/main/mule) or a packaged
   *-mule-application.jar. One portable jar; no
   per-OS binaries. The jar is the org.mule.tools.versionless:versionless-validator
-  release on the public MuleSoft Nexus (network access on first use; no credentials).
-  Until the first release is published, it falls back to the internal Nexus snapshot,
-  which needs NEXUS_USERNAME and NEXUS_PASSWORD (or a ~/.netrc entry) and the VPN.
+  release on the public MuleSoft Nexus (network access on first use; no credentials, no VPN).
+  Works on macOS, Linux and Windows (Windows: run it through Git Bash, which Claude Code
+  already requires; install a JDK 17+ and set JAVA_HOME or put java on PATH).
 allowed-tools: Bash Read
 metadata:
   author: mule-versionless
@@ -38,7 +38,7 @@ The validator jar holds its capability data: the versionless runtime's supported
 elements, its connector extension models, the DataWeave capabilities and the
 runtime flag registry. All of it comes from the mule-versionless commit that built
 the jar. The validator needs no network and no IDE. `validate.sh` uses the network
-only to get the latest jar that the mule-versionless master build published.
+only to get the latest released jar.
 
 ## When to use this skill
 
@@ -100,14 +100,9 @@ independent of the plugin's. On each run, `validate.sh` reads the newest release
 repository metadata (or uses `VERSIONLESS_VALIDATOR_VERSION`), downloads that jar once,
 checks it against its `.sha1`, and keeps it in `~/.cache/mule-versionless/` (or
 `$XDG_CACHE_HOME/mule-versionless/`). Releases do not change, so a cached version is not
-downloaded again. When public Nexus is not reachable, it uses the newest cached release and
-prints a warning. It needs only `curl`, not Maven.
-
-> **TODO:** no versionless-validator release is on public Nexus yet. Until there is one,
-> `validate.sh` falls back to the master snapshot
-> (`org.mule.tools.versionless:versionless-validator:0.0.1-SNAPSHOT`) on the internal Nexus,
-> which needs `NEXUS_USERNAME` and `NEXUS_PASSWORD` (or a `~/.netrc` entry for
-> `nexus-proxy.repo.local.sfdc.net`) and the VPN. Remove that fallback after the first release.
+downloaded again. When public Nexus is not reachable, it uses the newest cached release (highest version) and
+prints a warning. A newer release published later is downloaded automatically on the next
+run; older cached jars are kept and can be deleted by hand. It needs only `curl`, not Maven.
 
 Environment overrides:
 
@@ -137,7 +132,8 @@ in `target/`), give the jar path instead of `<project-dir>`. The validator then 
 the Mule files the jar lists in `META-INF/mule-artifact/mule-artifact.json`.
 
 If the pom has `<packaging>mule-application-versionless</packaging>`, the app is
-already versionless. Tell the user and stop.
+already versionless. `validate.sh` detects this itself for a project dir: it prints
+`ALREADY VERSIONLESS`, writes no report and exits 0. Tell the user and stop.
 
 ### Step 2: Run the validator
 
@@ -149,7 +145,7 @@ Options (all pass through to the jar):
 
 | Option | Effect |
 | --- | --- |
-| `--out <file>` | report path; default `<project-dir>/<dir-name>-versionless-switch-report.json`, or `<jar-dir>/<jar-name>-versionless-switch-report.json` |
+| `--out <file>` | report path; default `<project-dir>/target/<dir-name>-versionless-switch-report.json` (under `target/` so the check leaves no untracked file in the source tree), or `<jar-dir>/<jar-name>-versionless-switch-report.json` for a jar |
 | `--profile strict\|acb` | gate profile; default `strict` |
 | `--include-info` | also write INFO findings to the report; the gate does not change |
 | `--app-id <id>` | put an app id in the report, for pipelines that collect many reports |
@@ -160,7 +156,7 @@ Use the **exit code** to decide, not the text:
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | SWITCHABLE: no blockers |
+| `0` | SWITCHABLE: no blockers (also: the project is already versionless, nothing to validate) |
 | `3` | NOT SWITCHABLE: one or more blockers |
 | `1` | FAIL-CLOSED: the app could not be validated (malformed XML, bad capability data, no JDK) |
 | `2` | usage error (bad arguments, no `src/main/mule`, or a jar with no `mule-artifact.json`) |
@@ -188,16 +184,18 @@ switch-classic-mule-to-versionless.
 
 ## Troubleshooting
 
-**`no versionless-validator release found ... falling back to the internal Nexus snapshot`,
-then `could not read ...maven-metadata.xml`:** there is no public release yet and the internal
-Nexus needs credentials. Set `NEXUS_USERNAME` and `NEXUS_PASSWORD` (or a `~/.netrc` entry) and
-check the VPN, or set `VERSIONLESS_VALIDATOR_JAR` to a local jar.
+**`could not read ...maven-metadata.xml and no cached validator jar exists`:** public Nexus is
+not reachable and nothing is cached. Check network or proxy access to
+`repository.mulesoft.org`, or set `VERSIONLESS_VALIDATOR_JAR` to a local jar.
 
 **`could not download ...` with `VERSIONLESS_VALIDATOR_VERSION` set:** that version is not
 released. Unset it to take the newest release, or pick a released version.
 
-**`does not match its .sha1` (or `.sha256`):** the download is damaged, or a snapshot build was
-publishing at the same time. Run again.
+**`does not match its .sha1`:** the download is damaged. Delete the jar from the cache and run again.
+
+**Windows: `bad interpreter` or `$'\r': command not found`:** the script was checked out with CRLF
+line endings. Run `git config core.autocrlf input`, then re-checkout the skill (the repo's
+`.gitattributes` forces LF for `*.sh`). Run the scripts from Git Bash, not cmd or PowerShell.
 
 **Exit 2, `no src/main/mule`:** the path is not the project root. Give the dir that
 holds `pom.xml`, not a file or `src/main/mule`.
@@ -208,7 +206,8 @@ Mule app. Give the `*-mule-application.jar` (or the `*-mule-application-light-pa
 **Exit 2, `is a plugin`:** the jar is a connector or XML SDK plugin. Give the app that uses it.
 
 **`no JDK 17+ found`:** set `JAVA_HOME` to a JDK 17+ install, or install one
-(`brew install openjdk@17`, or a temurin or openjdk 17 package on Linux). On some
+(`brew install openjdk@17`; a temurin or openjdk 17 package on Linux;
+`winget install EclipseAdoptium.Temurin.17.JDK` on Windows, then reopen the shell). On some
 machines the PATH `java` is a wrapper stub; `JAVA_HOME` has priority.
 
 **`ARTIFACT_MALFORMED`:** `mule-artifact.json` is not valid JSON, or the jar's

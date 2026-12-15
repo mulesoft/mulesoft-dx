@@ -16,11 +16,17 @@
 # XDG cache, sha256 verify, local-jar override) adapted for a per-classifier ZIP.
 #
 # Usage:
-#   resolve-runtime-tools.sh --version <gav-version> --out-dir <dir> [--classifier <c>]
+#   resolve-runtime-tools.sh --out-dir <dir> [--version <v>] [--internal-version <v>] [--classifier <c>]
 #
-#   --version <v>      The versionless-runtime-tools GAV version to resolve, e.g.
-#                      0.0.6-<branch-slug>-SNAPSHOT (required). CI stamps this per
-#                      branch+build; there is no single "latest", so the caller names it.
+# Lookup order: PUBLIC MuleSoft Nexus (releases) FIRST, then the internal Nexus snapshots.
+#   1. public releases: --version <x.y.z> if given, else the newest <release> in the public
+#      maven-metadata. Anonymous. Skipped when --version is a -SNAPSHOT (public serves none).
+#   2. internal snapshots (VPN + NEXUS_* creds): --version when it is a -SNAPSHOT, else
+#      --internal-version (CI stamps snapshots per branch+build; there is no "latest", so it is named).
+#
+#   --version <v>      A released x.y.z (public) or a -SNAPSHOT (internal only). Optional.
+#   --internal-version <v>  Snapshot used when the public lookup finds nothing, e.g.
+#                      0.0.6-<branch-slug>-SNAPSHOT. Required unless --version is a snapshot.
 #   --out-dir <dir>    Unpack the ZIP here. Created if absent; its prior contents are
 #                      removed first (required).
 #   --classifier <c>   Nexus classifier to fetch (default: this host's). One of
@@ -30,7 +36,8 @@
 # Env:
 #   RUNTIME_TOOLS_ZIP        Use this local ZIP instead of Nexus (offline / local build).
 #   NEXUS_USERNAME/PASSWORD  Credentials (or a ~/.netrc entry). 401 without them.
-#   NEXUS_SNAPSHOTS_URL      Override the snapshots repo base URL.
+#   NEXUS_SNAPSHOTS_URL      Override the internal snapshots repo base URL.
+#   NEXUS_PUBLIC_URL         Override the public releases repo base URL.
 #
 # On success prints one provenance line to stdout:  <classifier> <resolved-value> <sha256>
 # ( <resolved-value> is "local" when RUNTIME_TOOLS_ZIP is used.) Diagnostics go to stderr.
@@ -40,9 +47,10 @@ set -euo pipefail
 GROUP_PATH="org/mule/tools/versionless"
 ARTIFACT="versionless-runtime-tools"
 BASE="${NEXUS_SNAPSHOTS_URL:-https://nexus-proxy.repo.local.sfdc.net/nexus/content/repositories/snapshots}"
+PUBLIC_BASE="${NEXUS_PUBLIC_URL:-https://repository.mulesoft.org/nexus/content/repositories/releases}"
 
 die()  { echo "ERROR: $*" >&2; exit 1; }
-usage() { echo "usage: $0 --version <gav-version> --out-dir <dir> [--classifier <c>]" >&2; exit 2; }
+usage() { echo "usage: $0 --out-dir <dir> [--version <v>] [--internal-version <v>] [--classifier <c>]" >&2; exit 2; }
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
 # The published classifier for this host. uname's os/arch tokens are normalized to the
@@ -69,17 +77,17 @@ classifier_for_host() {
   printf '%s-%s' "$os" "$arch"
 }
 
-VERSION="" OUT_DIR="" CLASSIFIER=""
+VERSION="" INTERNAL_VERSION="" OUT_DIR="" CLASSIFIER=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --version)    VERSION="${2:?--version needs a value}"; shift 2 ;;
+    --internal-version) INTERNAL_VERSION="${2:?--internal-version needs a value}"; shift 2 ;;
     --out-dir)    OUT_DIR="${2:?--out-dir needs a path}"; shift 2 ;;
     --classifier) CLASSIFIER="${2:?--classifier needs a value}"; shift 2 ;;
     -h|--help)    usage ;;
     *)            echo "unknown argument: $1" >&2; usage ;;
   esac
 done
-[ -n "$VERSION" ] || usage
 [ -n "$OUT_DIR" ] || usage
 [ -n "$CLASSIFIER" ] || CLASSIFIER="$(classifier_for_host)"
 
@@ -108,7 +116,6 @@ fi
 command -v curl    >/dev/null 2>&1 || die "curl not found on PATH (needed to fetch from Nexus; or set RUNTIME_TOOLS_ZIP to a local ZIP)."
 command -v python3 >/dev/null 2>&1 || die "python3 not found on PATH (needed to parse maven-metadata; or set RUNTIME_TOOLS_ZIP to a local ZIP)."
 
-dir="$BASE/$GROUP_PATH/$ARTIFACT/$VERSION"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/runtime-tools"
 mkdir -p "$cache"
 
@@ -122,6 +129,39 @@ if [ -n "${NEXUS_USERNAME:-}" ]; then
   printf 'user = "%s"\n' "${cred//\"/\\\"}" > "$cfg"
 fi
 get() { curl -fsSL --config "$cfg" --netrc-optional --connect-timeout 10 --retry 2 "$@"; }
+
+# ---- 1. Public MuleSoft Nexus (releases): tried first, anonymous. ------------------------
+pget() { curl -fsSL --connect-timeout 10 --retry 2 "$@"; }   # no creds: NEXUS_* never goes to the public repo
+try_public() {
+  case "$VERSION" in *-SNAPSHOT) return 1 ;; esac            # public serves no snapshots
+  local pdir="$PUBLIC_BASE/$GROUP_PATH/$ARTIFACT" ver="$VERSION" pmeta pzip want got
+  if [ -z "$ver" ]; then
+    pmeta="$(mktemp)"
+    if ! pget --max-time 30 -o "$pmeta" "$pdir/maven-metadata.xml" 2>/dev/null; then rm -f "$pmeta"; return 1; fi
+    ver="$(python3 -I -c 'import sys,xml.etree.ElementTree as E; print(E.parse(sys.argv[1]).getroot().findtext("versioning/release") or "")' "$pmeta" 2>/dev/null || true)"
+    rm -f "$pmeta"
+    [ -n "$ver" ] || return 1
+  fi
+  pzip="$cache/$ARTIFACT-$ver-$CLASSIFIER.zip"
+  part="$pzip.part.$$"
+  if ! pget --max-time 300 -o "$part" "$pdir/$ver/$ARTIFACT-$ver-$CLASSIFIER.zip" 2>/dev/null; then part=""; return 1; fi
+  want="$(pget --max-time 30 "$pdir/$ver/$ARTIFACT-$ver-$CLASSIFIER.zip.sha1" 2>/dev/null | tr -d '[:space:]' | cut -c1-40 || true)"
+  got="$(shasum -a 1 "$part" | cut -d' ' -f1)"
+  if [ -z "$want" ] || [ "$got" != "$want" ]; then
+    echo "WARNING: public $ARTIFACT $ver failed its .sha1 check (got $got, want ${want:-none}); not using it." >&2
+    rm -f "$part"; part=""; return 1
+  fi
+  mv -f "$part" "$pzip"; part=""
+  echo "==> resolved $ARTIFACT $ver ($CLASSIFIER) from public Nexus" >&2
+  unpack "$pzip" "public:$ver"
+}
+if try_public; then exit 0; fi
+echo "==> $ARTIFACT not found on public Nexus${VERSION:+ for $VERSION}; trying the internal Nexus snapshots" >&2
+
+# ---- 2. Internal Nexus snapshots (VPN + credentials). -------------------------------------
+case "$VERSION" in *-SNAPSHOT) ;; *) VERSION="$INTERNAL_VERSION" ;; esac
+[ -n "$VERSION" ] || die "no public release of $ARTIFACT and no snapshot named. Pass --internal-version <snapshot> (setup.sh: RUNTIME_TOOLS_INTERNAL_VERSION), or set RUNTIME_TOOLS_ZIP."
+dir="$BASE/$GROUP_PATH/$ARTIFACT/$VERSION"
 
 # Resolve the per-(classifier, zip) snapshotVersion value. This MUST be read per classifier,
 # not reconstructed from the metadata's top-level <timestamp>/<buildNumber>: the host lane and

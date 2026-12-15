@@ -53,8 +53,8 @@ discover the manifest when you build and deploy the staged jar. Use `--stage` wh
 asks to keep the source tree clean or wants a reversible switch.
 
 When the prompt also asks for a jar — e.g. "switch and build a versionless jar" — this
-skill builds the app via the sibling **build-run-versionless-app** skill (adding `--stage`
-to the build when the switch was staged); otherwise it offers to after switching.
+skill builds the app via the sibling **build-run-versionless-app** skill (building the staging
+dir when the switch was staged); otherwise it offers to after switching.
 
 ## When to Use This Skill
 
@@ -155,11 +155,20 @@ node --version    # needs 18+ (the switch itself; the script warns on older Node
 java -version     # needs JDK 17+ (the switchability gate, Step 2) — or set JAVA_HOME
 ```
 
+Node is assumed present; if `node --version` shows older than 18, tell the user to upgrade to
+Node 18+ before running the switch. Only the switch script needs Node; the gate needs only a JDK.
+
+**Windows.** Run the commands from Git Bash (Claude Code on Windows already uses it). The switch and
+the gate work there. **Building the jar does not** — see Step 5. If a script fails with
+`$'\r': command not found`, it was checked out with CRLF line endings: set
+`git config core.autocrlf input` and re-checkout (the repo's `.gitattributes` forces LF for `*.sh`).
+A CRLF `pom.xml` is fine: the switch keeps its line endings.
+
 The current working directory (or the path you pass) must be a Mule application
 root — it must contain a `pom.xml`. The gate also needs the sibling
 `validate-versionless-switch` skill present alongside this one (it runs the
-validator), and access to the public Nexus (or, until the first validator release, the
-internal Nexus) or a cached validator jar. If the JDK,
+validator; both ship in the same `mule-development` plugin — if it is absent, install the
+plugin rather than copying single skills), and network access to the public Nexus (no credentials) or a cached validator jar. If the JDK,
 the sibling or the jar is missing, the gate cannot run — see Step 2 for how that is
 handled.
 
@@ -174,9 +183,9 @@ given in the "skill is now active" message — do not construct relative
 | `scripts/switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]` | The whole switch: reads the pom + Mule XML and writes the `project-manifest.json` + versionless `pom.xml` (comments out connector deps, sets versionless packaging + mule-maven-plugin version). By default it edits the source tree in place. `--stage` writes into a copy under `target/versionless-staging/` instead, leaving source untouched. `--dry-run` plans only, writes nothing. | JSON report on stdout (and, unless `--dry-run`, the rewritten pom + manifest — in source, or under `target/versionless-staging/` with `--stage`) |
 
 To build the app into a jar, this skill calls the sibling **build-run-versionless-app**
-skill's `scripts/build.sh`. Build the source tree by pointing it at the project root; when
-the switch was run with `--stage`, add `--stage` to the build too so it builds the staged
-tree under `target/versionless-staging/` (or point it at the staging dir directly).
+skill's `scripts/build.sh <dir>`. `build.sh` takes only a directory (it has no `--stage` option):
+pass the project root for an in-place switch, or the staging dir (`report.stagingDir`, i.e.
+`<projectDir>/target/versionless-staging`) when the switch was run with `--stage`.
 
 ## Workflow
 
@@ -223,7 +232,7 @@ validator reports and gates on the **full** seven-axis set by default (see the s
 note below for why):
 
 ```bash
-<validate-skill-dir>/scripts/validate.sh <projectDir> --out /tmp/<app>-switch-gate.json
+<validate-skill-dir>/scripts/validate.sh <projectDir> --out "${TMPDIR:-/tmp}/<app>-switch-gate.json"
 ```
 
 `<validate-skill-dir>` is the sibling skill folder (…/mule-versionless/`validate-versionless-switch`).
@@ -266,7 +275,7 @@ only"; that rule was removed upstream and is gone from the current validator.) E
 extended-axis BLOCK the gate now reports is real — do not wave any through; the only path
 past one is to fix the app or an explicit user override.
 
-The gate report is a **transient artifact** written to `/tmp` (never into the project
+The gate report is a **transient artifact** written to the temp dir, `${TMPDIR:-/tmp}` (never into the project
 tree) so it can never be mistaken for the validate skill's own project-local report.
 **Keep it when the gate blocks or fails closed** — the user needs its blocker detail to
 fix the app. It is removed only after a *successful* switch (Step 5).
@@ -354,13 +363,17 @@ Confirm the result against the tree the switch wrote. In the default mode that i
 
 - **If the prompt asked to build** (e.g. "switch **and build** a versionless jar"), build
   the app now by invoking the sibling **build-run-versionless-app** skill. Point its
-  `scripts/build.sh` at the **project root**; if you switched with `--stage`, add `--stage`
-  so it builds the staged tree under `target/versionless-staging/` (or pass the staging dir
-  directly):
+  `scripts/build.sh` at `<outDir>` — the project root, or the staging dir if you switched with
+  `--stage`:
 
   ```bash
-  <build-skill-dir>/scripts/build.sh [--stage] <projectDir>
+  <build-skill-dir>/scripts/build.sh <outDir>
   ```
+
+  **Windows:** that build skill does not support Windows (no `windows-amd64` build tools are
+  published). Do not attempt it there; tell the user the switch succeeded and that the jar must be
+  built on macOS/Linux or in WSL. The same applies when its prerequisites are missing (the
+  `mule-maven-plugin` 4.11.0 release, the VPN for the build tools).
 
   The jar lands at `<outDir>/target/*-mule-application-versionless.jar`. Per **skill
   build-run-versionless-app** (Rule 4), deploy it **in-tree** from that `target/`
@@ -382,10 +395,10 @@ has served its purpose and the rewritten project (the source tree, or the staged
 `target/versionless-staging/` with `--stage`) is the real deliverable:
 
 ```bash
-rm -f /tmp/<app>-switch-gate.json
+rm -f "${TMPDIR:-/tmp}/<app>-switch-gate.json"
 ```
 
-Only delete this `/tmp` gate file, and only after a successful switch. Never delete the
+Only delete this temp gate file, and only after a successful switch. Never delete the
 validate skill's own project-local report (`<app>-versionless-switch-report.json`), and
 never clean up if the switch was blocked (Step 2) or the user declined at the Step 4
 confirm — in those cases the report stays for the user to act on.

@@ -231,6 +231,7 @@ function commentOutDeps(raw, migratedKeys, excludedKeys = new Set(), unusedKeys 
   const insideDm = (i) => dmRanges.some(([s, e]) => i >= s && i < e);
 
   const depRe = /<dependency\b[\s\S]*?<\/dependency>/g;
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n"; // keep a CRLF pom CRLF (Windows checkouts)
   let result = "";
   let cursor = 0;
   let m;
@@ -260,7 +261,7 @@ function commentOutDeps(raw, migratedKeys, excludedKeys = new Set(), unusedKeys 
         ? `[versionless] removed (runtime-provided; not in ${MANIFEST_FILE_NAME})`
         : `[versionless] moved to ${MANIFEST_FILE_NAME}`;
     result += raw.slice(cursor, start);
-    result += `<!-- ${note}\n${stripped}\n-->`;
+    result += `<!-- ${note}${eol}${stripped}${eol}-->`;
     cursor = start + block.length;
     edits.push(ga);
   }
@@ -612,7 +613,7 @@ function main() {
       // staging dir itself.
       rmSync(stagingDir, { recursive: true, force: true });
       mkdirSync(stagingDir, { recursive: true });
-      const EXCLUDE_TOP = new Set(["target", ".git"]);
+      const EXCLUDE_TOP = new Set(["target", ".git", "node_modules"]);
       for (const entry of readdirSync(projectDir)) {
         if (EXCLUDE_TOP.has(entry)) continue;
         cpSync(join(projectDir, entry), join(stagingDir, entry), { recursive: true });

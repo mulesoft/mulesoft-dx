@@ -602,7 +602,7 @@ test('classifyMavenFailure: a top-level column-0 exception line carrying the tra
 test('classifyMavenFailure: column-0 Exchange transfer 401 in a stack trace is exchange-auth', () => {
   const r = classifyMavenFailure([
     'Caused by: org.eclipse.aether.transfer.ArtifactTransferException: Could not transfer artifact a:b:pom:1 from/to anypoint-exchange-v3 (https://maven.anypoint.mulesoft.com/api/v3/maven): status code: 401, reason phrase: Unauthorized (401)',
-    '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.2.5:test (test) on project p: Build Failed: There was an error running MUnit tests -> [Help 1]',
+    '[ERROR] An error occurred: java.lang.IllegalStateException: Cannot start embedded container',
   ].join('\n'));
   assert.equal(r.kind, 'exchange-auth');
 });
@@ -621,6 +621,29 @@ test('classifyMavenFailure: a log4j-prefixed WARN transfer 401 stays none', () =
     'WARN  2026-12-10 11:41:41,170 [main] org.eclipse.aether: Could not transfer artifact a:b:pom:1 from/to studio (https://repository.mulesoft.org/nexus/content/groups/studio): status code: 401, reason phrase: Unauthorized (401)',
     '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.2.5:test (test) on project p: Build Failed',
   ].join('\n')).kind, 'none');
+});
+
+// The realistic shape of a handled transfer failure: log4j prints the prefixed WARN line and then
+// the throwable at column 0. The build then fails for an unrelated reason (MUnit test failures name
+// the same munit-maven-plugin as an embedded-container failure, so naming it must not open the gate).
+const HANDLED_EE_401_THEN_TEST_FAILURE = [
+  'WARN  2026-12-10 11:41:41,170 [main] org.eclipse.aether: Failed to resolve optional artifact',
+  'org.eclipse.aether.transfer.ArtifactTransferException: Could not transfer artifact a:b:pom:1 from/to MuleRepository (https://repository.mulesoft.org/nexus-ee/content/repositories/releases-ee/): status code: 401, reason phrase: Unauthorized (401)',
+  'Caused by: org.eclipse.aether.transfer.ArtifactTransferException: Could not transfer artifact a:b:pom:1 from/to MuleRepository (https://repository.mulesoft.org/nexus-ee/content/repositories/releases-ee/): status code: 401, reason phrase: Unauthorized (401)',
+  '[INFO] MUnit Run Summary',
+  '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.2.5:test (test) on project p: There are test failures',
+].join('\n');
+
+test('classifyMavenFailure: a handled transfer 401 whose throwable follows a WARN, then an unrelated MUnit test failure, is none', () => {
+  assert.equal(classifyMavenFailure(HANDLED_EE_401_THEN_TEST_FAILURE).kind, 'none');
+});
+
+test('classifyMavenFailure: CRLF line endings do not change the result (stack-trace hit and handled 401)', () => {
+  const crlf = (log) => log.split('\n').join('\r\n');
+  const hit = classifyMavenFailure(crlf(MUNIT_EMBEDDED_BOM_401_LOG));
+  assert.equal(hit.kind, 'mulesoft-ee-auth');
+  assert.equal(hit.repoId, 'studio');
+  assert.equal(classifyMavenFailure(crlf(HANDLED_EE_401_THEN_TEST_FAILURE)).kind, 'none');
 });
 
 test('classifyMavenFailure: harmless 401-looking text stays none in column-0 stack-trace form', () => {

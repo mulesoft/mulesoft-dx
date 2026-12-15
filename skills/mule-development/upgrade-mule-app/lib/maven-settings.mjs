@@ -471,10 +471,15 @@ export function looksLikeAuthFailure(mvnOutput) {
 // for an older Mule version) are different: Maven does not print them as
 // `[ERROR]` lines. The child JVM's stack trace is copied into the log verbatim,
 // with `Caused by: ...` and the top-level `pkg.SomeException: ...` line at
-// column 0. Those stack-trace lines are inspected for the repo-specific kinds
-// only — NOT for the bare no-repo Exchange fallback below: a stack trace that
-// merely mentions `status code: 401` with no repository (an app under test
-// logging a downstream 401, say) says nothing about whose credential failed.
+// column 0. Maven's own output is always `[LEVEL]`-prefixed, but a logger that
+// prints a throwable (e.g. log4j after a `WARN` line) also leaves its stack
+// trace at column 0 — and that can be a failed-then-recovered transfer, not the
+// reason the build failed. So those stack-trace lines are trusted only when the
+// log says the embedded container itself failed to boot (TERMINAL_EMBEDDED_RE),
+// and only for the repo-specific kinds — NOT for the bare no-repo Exchange
+// fallback below: a stack trace that merely mentions `status code: 401` with no
+// repository (an app under test logging a downstream 401, say) says nothing
+// about whose credential failed.
 const STATUS_RE = /status code:?\s*(401|403)|Return code is:?\s*(401|403)|\b(401|403)\s+(?:Unauthorized|Forbidden)\b/i;
 // `Could not transfer artifact g:a:t:v from/to <id> (<url>): status code: 401 ...`
 const TRANSFER_RE = /Could not transfer (?:artifact|metadata) (\S+) from\/to (\S+) \((https?:\/\/[^)\s]+)\)/i;
@@ -488,6 +493,12 @@ const ERROR_LINE_RE = /^\[ERROR\]|^\s+(?:Caused by|Failed to|Could not)/;
 // `org.x.SomeException: ...`. Maven's own output always starts with a `[LEVEL]`
 // prefix, so [INFO]/[WARNING] download chatter never matches here.
 const STACK_LINE_RE = /^(?:Caused by:|[\w$]+(?:\.[\w$]+)+(?:Exception|Error):)/;
+
+// The embedded container failing to boot is what makes a stack-trace transfer
+// failure the cause of the build failure rather than a handled one. Deliberately
+// NOT "a munit-maven-plugin goal failed": an ordinary MUnit test failure names
+// the same plugin, so that would open the gate for unrelated failures.
+const TERMINAL_EMBEDDED_RE = /Cannot start embedded container|Could not find embedded container bom artifact/;
 
 function hostAndPath(url) {
   try {
@@ -522,7 +533,7 @@ export function classifyMavenFailure(mvnOutput) {
   const text = String(mvnOutput || '');
   const lines = text.split('\n');
   const errorLines = lines.filter((l) => ERROR_LINE_RE.test(l));
-  const stackLines = lines.filter((l) => STACK_LINE_RE.test(l));
+  const stackLines = TERMINAL_EMBEDDED_RE.test(text) ? lines.filter((l) => STACK_LINE_RE.test(l)) : [];
   for (const line of [...errorLines, ...stackLines]) {
     if (!STATUS_RE.test(line)) continue;
     const m = TRANSFER_RE.exec(line);

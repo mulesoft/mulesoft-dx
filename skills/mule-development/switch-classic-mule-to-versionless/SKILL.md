@@ -72,15 +72,17 @@ scaffold a new integration → use **skill build-mule-integration**.
 
 ## What this skill does
 
-Given a Mule project root (the directory containing `pom.xml`), it **first gates on
+Given a Mule project root (the directory containing `pom.xml`), it **always gates on
 switchability** — it runs the switch validator (the sibling
 `validate-versionless-switch` skill) and, when blockers are found, stops before writing
-anything. The gate is **also enforced by the script itself**: `switch_to_versionless.mjs`
+anything. The gate is **enforced by the script itself**: `switch_to_versionless.mjs`
 runs the sibling `validate.sh` before planning or writing, and exits `3` (blocked) or `1`
 (validator could not run) with nothing written. The result is in the report's `gate` field
-(`passed` / `blocked` / `failed-closed` / `skipped`). The only way past it is the explicit
-`--skip-gate` flag, which is recorded in `gate` and `warnings[]`; use it only when the user
-asks to override.
+(`passed` / `blocked` / `failed-closed`). **There is no override — the switch is never
+performed without the validator running first.** The validator writes its report into the
+project at `target/<projectDir>-versionless-switch-report.json` (git-ignored, under
+`target/`) — the **same project-local location the validate skill uses**, never the OS temp
+dir.
 
 By default the edits below land **in the source tree**. With `--stage`, the script instead
 copies the project into `target/versionless-staging/` (excluding `target/` and `.git/`) and
@@ -89,7 +91,13 @@ passes it:
 
 1. Reads `pom.xml` (and its local parent chain) and finds every **connector** —
    a `<dependency>` with `<classifier>mule-plugin</classifier>` that is **not**
-   test-scoped — then keeps only the ones **actually used in the app's Mule code**
+   test-scoped. **The `<classifier>` is the sole discriminator of what a dependency
+   is: ONLY `mule-plugin` is a connector.** A dependency on another Mule app
+   (`<classifier>mule-application</classifier>`) or a Mule domain
+   (`<classifier>mule-domain</classifier>`) is **never** a connector — it is **never**
+   commented out of the pom and **never** written to `project-manifest.json`, even if
+   its `groupId`/`artifactId` happens to coincide with a migrated connector's. The
+   script then keeps only the `mule-plugin` deps **actually used in the app's Mule code**
    (their XML namespace appears in `src/main/mule`). A connector declared as a
    dependency but never referenced in a flow is dropped from the manifest; if it is
    declared in the **child** pom it is also commented out there (it serves no purpose
@@ -182,7 +190,7 @@ given in the "skill is now active" message — do not construct relative
 
 | Script | Purpose | Output |
 | --- | --- | --- |
-| `scripts/switch_to_versionless.mjs [projectDir] [--stage] [--dry-run] [--skip-gate]` | The whole switch (gated on the validator unless `--skip-gate`): reads the pom + Mule XML and writes the `project-manifest.json` + versionless `pom.xml` (comments out connector deps, sets versionless packaging + mule-maven-plugin version). By default it edits the source tree in place. `--stage` writes into a copy under `target/versionless-staging/` instead, leaving source untouched. `--dry-run` plans only, writes nothing. | JSON report on stdout (and, unless `--dry-run`, the rewritten pom + manifest — in source, or under `target/versionless-staging/` with `--stage`) |
+| `scripts/switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]` | The whole switch (**always** gated on the validator — no override): reads the pom + Mule XML and writes the `project-manifest.json` + versionless `pom.xml` (comments out connector deps, sets versionless packaging + mule-maven-plugin version). By default it edits the source tree in place. `--stage` writes into a copy under `target/versionless-staging/` instead, leaving source untouched. `--dry-run` plans only, writes nothing. | JSON report on stdout (and, unless `--dry-run`, the rewritten pom + manifest — in source, or under `target/versionless-staging/` with `--stage`) |
 
 To build the app into a jar, this skill calls the sibling **build-run-versionless-app**
 skill's `scripts/build.sh <dir>`. `build.sh` takes only a directory (it has no `--stage` option):
@@ -193,6 +201,12 @@ pass the project root for an in-place switch, or the staging dir (`report.stagin
 
 ### Rules that always apply
 
+0. **Classifier is the sole discriminator — a rigid rule.** Whether a `<dependency>`
+   is a connector depends ONLY on its `<classifier>`. `mule-plugin` is a connector
+   (migrated). `mule-application` and `mule-domain` dependencies are NOT connectors:
+   they are never commented out of the pom and never written to
+   `project-manifest.json`. Nothing else overrides this — not the GA, not usage in
+   code. This must not change.
 1. **The manifest artifactId is the pom's, never invented.** Each connector's manifest
    `artifactId` is copied verbatim from its pom `<dependency>` — never hand-write a
    different value. The script also derives each connector's XML prefix purely to run the
@@ -213,11 +227,12 @@ pass the project root for an in-place switch, or the staging dir (`report.stagin
    under `--stage`, a parent POM outside the project root is not copied into the staged
    tree, so a staged build may not resolve it — the script warns when that happens.
 4. **Confirm before writing** (see the gate in Step 4).
-5. **Validate before switching.** Never switch while the
-   switch validator reports blockers (Step 2, which gates on all seven axes). Switching
-   a non-switchable app produces a versionless project that fails to build or deploys
-   broken. The only way past a blocker is to fix it in the app, or an explicit user
-   override — never a silent skip.
+5. **Always validate before switching.** The switch **always** runs the switch validator
+   first (Step 2, which gates on all seven axes) and never switches while it reports
+   blockers. Switching a non-switchable app produces a versionless project that fails to
+   build or deploys broken. **There is no override** — the only way past a blocker is to
+   fix it in the app and re-run; the switch is never performed without the validator
+   running first.
 
 ### Step 1: Confirm the project root
 
@@ -234,7 +249,7 @@ validator reports and gates on the **full** seven-axis set by default (see the s
 note below for why):
 
 ```bash
-<validate-skill-dir>/scripts/validate.sh <projectDir> --out "${TMPDIR:-/tmp}/<app>-switch-gate.json"
+<validate-skill-dir>/scripts/validate.sh <projectDir> --out "<projectDir>/target/<app>-versionless-switch-report.json"
 ```
 
 `<validate-skill-dir>` is the sibling skill folder (…/mule-versionless/`validate-versionless-switch`).
@@ -275,18 +290,20 @@ treats it exactly like a `.yaml` file. (An earlier bundle raised a stale
 `config.properties.unsupported` BLOCK here on the false premise the runtime "loads YAML
 only"; that rule was removed upstream and is gone from the current validator.) Every
 extended-axis BLOCK the gate now reports is real — do not wave any through; the only path
-past one is to fix the app or an explicit user override.
+past one is to fix the app and re-run (there is no override).
 
-The gate report is a **transient artifact** written to the temp dir, `${TMPDIR:-/tmp}` (never into the project
-tree) so it can never be mistaken for the validate skill's own project-local report.
-**Keep it when the gate blocks or fails closed** — the user needs its blocker detail to
-fix the app. It is removed only after a *successful* switch (Step 5).
+The gate report is written into the project at
+`<projectDir>/target/<app>-versionless-switch-report.json` — the **same git-ignored,
+project-local location the validate skill uses** (under `target/`, which is excluded from
+the staged copy), never the OS temp dir. It is left in place after the switch, exactly like
+the validate skill's own report; when the gate blocks or fails closed it holds the blocker
+detail the user needs to fix the app.
 
-**If the validator sibling, a JDK 17+ or the validator jar is absent**, the gate cannot run. State that
-plainly and stop — do not switch unvalidated. Proceed only if the user **explicitly**
-asks to skip the gate (e.g. "switch anyway, I know it fails to validate"); record that
-they overrode it, and continue at their risk. An explicit override is the *only* path
-past a blocker or a fail-closed gate.
+**If the validator sibling, a JDK 17+ or the validator jar is absent**, the gate cannot
+run. State that plainly and stop — the switch is **never** performed without the validator
+running first, and there is **no override**. Fix the environment (install the sibling
+`validate-versionless-switch` skill / the full `mule-development` plugin, a JDK 17+, or
+restore network access to the public Nexus for the validator jar) and re-run.
 
 ### Step 3: Plan the switch (dry run)
 
@@ -392,18 +409,13 @@ were moved, which were skipped and why, any connector whose version could not be
 (written as `version: null`), any parent-declared connectors left in place, and — if you
 built — the jar path. State plainly if anything needs manual follow-up.
 
-Finally, **remove the transient gate report** from Step 2 — the switch succeeded, so it
-has served its purpose and the rewritten project (the source tree, or the staged tree under
-`target/versionless-staging/` with `--stage`) is the real deliverable:
-
-```bash
-rm -f "${TMPDIR:-/tmp}/<app>-switch-gate.json"
-```
-
-Only delete this temp gate file, and only after a successful switch. Never delete the
-validate skill's own project-local report (`<app>-versionless-switch-report.json`), and
-never clean up if the switch was blocked (Step 2) or the user declined at the Step 4
-confirm — in those cases the report stays for the user to act on.
+The validator's gate report stays in place at
+`<projectDir>/target/<app>-versionless-switch-report.json` — it is written under
+`target/` (git-ignored, and excluded from the staged copy), the **same project-local
+location the validate skill uses**, so there is nothing to clean up. Leave it as the
+project's switchability record; `target/` is not tracked. (The gate always runs against the
+source `projectDir`, so the report lives under the source `target/` even when you switch
+with `--stage`.)
 
 ## Best Practices
 

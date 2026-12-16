@@ -19,27 +19,33 @@
 #
 # Env: MULE_CONTROL_PORT (9090), MULE_APP_PORT (8081) are honored by both this script and the server.
 #      MULE_CONNECTOR_DIR — where the runtime dlopens connector libraries from. If unset, this
-#      script points the server at the skill's bundled bin/<os>-<arch>/connectors/ so a versionless
-#      app that declares connectors (e.g. http) deploys offline. The runtime's own default is
+#      script points the server at the connectors/ dir inside the runtime-tools ZIP setup.sh
+#      unpacked (packed GAV-nested under connectors/), so a versionless app that declares
+#      connectors (e.g. http) deploys from the one pulled ZIP. The runtime's own default is
 #      /opt/mule/connectors, which the skill does not populate — hence this override.
+#      MULE_MAX_PAYLOAD_BYTES — the container image sets this; running the binary straight from
+#      the ZIP it is unset and the server panics at startup (config.rs requires it). Default 10 MiB.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# mule-server + the runtime connector libraries are NOT checked in; they ship only in the
-# linux-amd64 host-lane runtime-tools ZIP. The darwin/arm64 cross ZIP that setup.sh pulls on a
-# Mac carries only descriptor-gen + mule-ast, so deploy/run works on linux-amd64 (or a locally
-# built runtime) — on a darwin host it is out of scope (the "until the build" handover stops at
-# build.sh). This script therefore locates mule-server in the Nexus-tools cache, not a bundled bin/.
+# mule-server + the runtime connector libraries are NOT checked in: they ride in the SAME
+# per-classifier runtime-tools ZIP that setup.sh pulls from the public Nexus (every classifier
+# carries them except windows-amd64, which defers mule-server). So on this host deploy/run works
+# from that one unpacked ZIP. This script locates mule-server and the connectors/ dir in the cache.
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
 SERVER="$(find "${TOOLS_CACHE}" -type f -name mule-server 2>/dev/null | head -1 || true)"
 # The runtime dlopens connectors from this dir at deploy time. Honor a caller-provided
-# MULE_CONNECTOR_DIR; otherwise use the connectors/ dir alongside the resolved server, if any.
+# MULE_CONNECTOR_DIR; otherwise use the connectors/ dir the ZIP unpacked — it is packed at the
+# archive TOP LEVEL, not beside the bin/ that holds mule-server, so search the whole cache.
 CONNECTOR_DIR="${MULE_CONNECTOR_DIR:-}"
-if [ -z "${CONNECTOR_DIR}" ] && [ -n "${SERVER}" ]; then
-  CONNECTOR_DIR="$(dirname "${SERVER}")/connectors"
+if [ -z "${CONNECTOR_DIR}" ]; then
+  CONNECTOR_DIR="$(find "${TOOLS_CACHE}" -type d -name connectors 2>/dev/null | head -1 || true)"
 fi
 CONTROL_PORT="${MULE_CONTROL_PORT:-9090}"
 APP_PORT="${MULE_APP_PORT:-8081}"
+# The server panics at startup without this (config.rs: "must be set; the runtime image supplies
+# its default"). The image sets it; from a raw ZIP we must. 10 MiB covers benchmark payloads.
+MAX_PAYLOAD_BYTES="${MULE_MAX_PAYLOAD_BYTES:-10485760}"
 CONTROL="http://127.0.0.1:${CONTROL_PORT}"
 PIDFILE="${TMPDIR:-/tmp}/mule-server-${CONTROL_PORT}.pid"
 LOGFILE="${TMPDIR:-/tmp}/mule-server-${CONTROL_PORT}.log"
@@ -52,14 +58,14 @@ case "${cmd}" in
       echo "mule-server already running (pid $(cat "${PIDFILE}"))."; exit 0
     fi
     if [ -z "${SERVER}" ] || [ ! -x "${SERVER}" ]; then
-      echo "ERROR: no mule-server in ${TOOLS_CACHE}." >&2
-      echo "       deploy/run needs the linux-amd64 host-lane runtime-tools (mule-server +" >&2
-      echo "       connector libs); the darwin cross ZIP ships only the build tools. Run this" >&2
-      echo "       on linux-amd64, or point MULE_CONNECTOR_DIR + a locally built mule-server." >&2
-      echo "       The 'until the build' path (setup.sh -> build.sh) does not need this." >&2
+      echo "ERROR: no mule-server under ${TOOLS_CACHE}." >&2
+      echo "       This classifier's runtime-tools ZIP should contain bin/mule-server (every" >&2
+      echo "       classifier except windows-amd64, which defers the server). Re-run" >&2
+      echo "       scripts/setup.sh, or point at a locally built mule-server + MULE_CONNECTOR_DIR." >&2
       exit 1
     fi
     MULE_CONTROL_PORT="${CONTROL_PORT}" MULE_APP_PORT="${APP_PORT}" MULE_CONNECTOR_DIR="${CONNECTOR_DIR}" \
+      MULE_MAX_PAYLOAD_BYTES="${MAX_PAYLOAD_BYTES}" \
       "${SERVER}" >"${LOGFILE}" 2>&1 &
     echo $! > "${PIDFILE}"
     # Poll /health rather than sleep — the server binds in well under a second, but be robust.
@@ -82,9 +88,18 @@ case "${cmd}" in
     fi
     ;;
   deploy)
-    jar="$(cd "$(dirname "${1:?usage: deploy <jar>}")" && pwd)/$(basename "${1}")"
+    jar_in="${1:?usage: deploy <jar> [app-name]}"
+    # Resolve the PHYSICAL absolute path (pwd -P): the hardened app_fs rejects a jar reached
+    # through a symlinked dir (e.g. macOS /tmp -> /private/tmp) with ENOTDIR.
+    jar="$(cd "$(dirname "${jar_in}")" && pwd -P)/$(basename "${jar_in}")"
+    # The control plane requires BOTH name and path; omitting name 400s ("missing field 'name'").
+    # app-name defaults to the jar basename sans extension; it is the route prefix `run` uses.
+    app="${2:-}"
+    if [ -z "${app}" ]; then
+      app="$(basename "${jar}")"; app="${app%.jar}"; app="${app%-mule-application-versionless}"
+    fi
     curl -fsS -XPOST "${CONTROL}/apps" -H 'content-type: application/json' \
-      -d "{\"path\":\"${jar}\"}"
+      -d "{\"name\":\"${app}\",\"path\":\"${jar}\"}"
     echo
     ;;
   run)

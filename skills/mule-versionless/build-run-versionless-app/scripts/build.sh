@@ -7,25 +7,32 @@
 # Part of build-run-versionless-app skill.
 #
 # Package a versionless Mule app: `mvn package` drives the Nexus-pulled descriptor-gen +
-# mule-ast binaries (from setup.sh) and the bundled mule-maven-plugin resolves — from the
-# internal Nexus, by GAV through Maven Resolver — the switch VALIDATOR jar (the validate-phase
-# gate) and each CONNECTOR bundle declared in project-manifest.json. The output is a
-# *-mule-application-versionless.jar with META-INF/mule-artifact/artifact.ast inside.
+# mule-ast binaries (from setup.sh) and the bundled mule-maven-plugin resolves — by GAV through
+# Maven Resolver — the switch VALIDATOR jar (the validate-phase gate) and each CONNECTOR bundle
+# declared in project-manifest.json. The output is a *-mule-application-versionless.jar with
+# META-INF/mule-artifact/artifact.ast inside.
 #
 # NO binaries, validator jar, or connector zips are checked into the skill: everything but the
-# mule-maven-plugin itself comes from Nexus at build time.
+# mule-maven-plugin itself comes from a Maven repo at build time. The default repo is the PUBLIC
+# Mule Nexus release repo (served anonymously — no VPN, no credentials), where the switch
+# validator is published. Connectors (org.mule.versionless.connectors) are NOT on the public
+# repo yet: a connectorless app builds from public alone; an app that declares connectors needs
+# a repo that serves those bundles — point the connector repo there via VERSIONLESS_NEXUS_URL
+# (with NEXUS_USERNAME/PASSWORD or MAVEN_SETTINGS if it is a private mirror). There is NO
+# generation fallback — a connector whose bundle is not in the repo fails the build.
 #
 # Usage: scripts/build.sh <project-dir>
 #   <project-dir>  a versionless Mule app root (pom.xml with
 #                  <packaging>mule-application-versionless</packaging>). Defaults to CWD.
 #
-# Nexus prerequisites: on the Salesforce VPN, with NEXUS_USERNAME / NEXUS_PASSWORD exported.
 # Env overrides:
-#   NEXUS_SNAPSHOTS_URL  snapshots repo base (default the internal nexus-proxy snapshots group).
-#   MAVEN_SETTINGS       path to YOUR settings.xml to use verbatim instead of the generated one
-#                        (set this if your org mirrors Maven Central — add <server> ids
-#                        'versionless-connectors' and 'versionless-validator' to it).
-#   RUNTIME_TOOLS_VERSION must match the value setup.sh resolved (same default).
+#   VERSIONLESS_NEXUS_URL  Maven repo base for the validator + connectors (default the public
+#                          Mule Nexus release repo). NEXUS_SNAPSHOTS_URL is a legacy alias.
+#   VALIDATOR_VERSION      switch validator GAV version (default the published release).
+#   CONNECTOR_VERSION_STRATEGY  PINNED | LATEST_RELEASE | LATEST_SNAPSHOT (default LATEST_RELEASE).
+#   MAVEN_SETTINGS         path to YOUR settings.xml, used verbatim instead of the generated one.
+#   NEXUS_USERNAME/PASSWORD  only for a private mirror; the public release repo needs none.
+#   RUNTIME_TOOLS_VERSION  must match the value setup.sh resolved (same default).
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,7 +44,7 @@ if [ ! -f "${PROJECT_DIR}/pom.xml" ]; then
 fi
 
 # The build binaries live in the cache setup.sh populated; re-locate them here.
-RUNTIME_TOOLS_VERSION="${RUNTIME_TOOLS_VERSION:-0.0.9-pvt-tzeree-internal-nexus-multiplatform-136cf0-SNAPSHOT}"
+RUNTIME_TOOLS_VERSION="${RUNTIME_TOOLS_VERSION:-0.1.1}"
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
 DGEN="$(find "${TOOLS_CACHE}" -type f -name descriptor-gen 2>/dev/null | head -1 || true)"
 MAST="$(find "${TOOLS_CACHE}" -type f -name mule-ast 2>/dev/null | head -1 || true)"
@@ -46,24 +53,26 @@ if [ -z "${DGEN}" ] || [ -z "${MAST}" ]; then
   exit 1
 fi
 
-NEXUS_SNAPSHOTS_URL="${NEXUS_SNAPSHOTS_URL:-https://nexus-proxy.repo.local.sfdc.net/nexus/content/repositories/snapshots}"
+# The switch validator and (where published) the connector bundles come from this Maven repo.
+# Default: the public Mule Nexus release repo, served anonymously.
+REPO_URL="${VERSIONLESS_NEXUS_URL:-${NEXUS_SNAPSHOTS_URL:-https://repository-master.mulesoft.org/nexus/repository/public}}"
+VALIDATOR_VERSION="${VALIDATOR_VERSION:-0.1.1}"
+CONNECTOR_VERSION_STRATEGY="${CONNECTOR_VERSION_STRATEGY:-LATEST_RELEASE}"
 
-# Maven Resolver authenticates to the connector + validator repos via <server> entries whose
-# ids match connectorRepositoryIds / switchValidatorRepositoryId. Generate a settings.xml that
-# carries just those two servers, with credentials as ${env.*} references so NEXUS_PASSWORD is
-# never written to disk (Maven interpolates them at resolve time). Callers whose org mirrors
-# Central should instead point MAVEN_SETTINGS at their own settings.xml (with the two servers).
+# settings.xml selection:
+#   MAVEN_SETTINGS set      -> use it verbatim.
+#   NEXUS_USERNAME set      -> private mirror: generate a settings.xml with the two <server>
+#                             entries, credentials as ${env.*} refs (Maven interpolates at
+#                             resolve time, so NEXUS_PASSWORD is never written to disk).
+#   otherwise               -> anonymous public repo: no -s, no credentials.
+SETTINGS_ARG=()
 SETTINGS_TMP=""
 cleanup() { [ -n "${SETTINGS_TMP}" ] && rm -f "${SETTINGS_TMP}"; }
 trap cleanup EXIT
 if [ -n "${MAVEN_SETTINGS:-}" ]; then
   [ -f "${MAVEN_SETTINGS}" ] || { echo "ERROR: MAVEN_SETTINGS not found: ${MAVEN_SETTINGS}" >&2; exit 1; }
   SETTINGS_ARG=(-s "${MAVEN_SETTINGS}")
-else
-  if [ -z "${NEXUS_USERNAME:-}" ] && [ ! -f "${HOME}/.netrc" ]; then
-    echo "WARNING: NEXUS_USERNAME is unset and no ~/.netrc — the connector/validator fetch will 401." >&2
-    echo "         Export NEXUS_USERNAME/NEXUS_PASSWORD (VPN required), or set MAVEN_SETTINGS." >&2
-  fi
+elif [ -n "${NEXUS_USERNAME:-}" ]; then
   SETTINGS_TMP="$(mktemp -t versionless-settings.XXXXXX.xml)"
   chmod 600 "${SETTINGS_TMP}"
   cat > "${SETTINGS_TMP}" <<'XML'
@@ -88,22 +97,24 @@ fi
 echo "==> Packaging ${PROJECT_DIR}"
 echo "    descriptor-gen:  ${DGEN}"
 echo "    mule-ast:        ${MAST}"
-echo "    connector repo:  ${NEXUS_SNAPSHOTS_URL}  (id versionless-connectors)"
-echo "    validator repo:  ${NEXUS_SNAPSHOTS_URL}  (id versionless-validator)"
+echo "    maven repo:      ${REPO_URL}"
+echo "    validator:       org.mule.tools.versionless:versionless-validator:${VALIDATOR_VERSION}"
+echo "    connectors:      strategy ${CONNECTOR_VERSION_STRATEGY} (resolved only if project-manifest.json lists any)"
 
 # The plugin resolves the two build-time CLIs by absolute path (-D). It resolves each connector
-# in project-manifest.json by groupId:artifactId from the Nexus snapshots repo; LATEST_SNAPSHOT
-# lists and takes the newest published snapshot (the switch tool writes manifest entries without
-# a version — the published versionless version differs from the app's classic pin). The switch
-# gate (validate phase) resolves the versionless-validator jar from the same repo by GAV.
-( cd "${PROJECT_DIR}" && mvn clean package "${SETTINGS_ARG[@]}" \
+# in project-manifest.json by groupId:artifactId from the connector repo (none resolve for a
+# connectorless app). The switch gate (validate phase) resolves versionless-validator by GAV
+# from the same repo. ${SETTINGS_ARG[@]+...} guards the empty-array expansion under bash 3.2's
+# `set -u`, which otherwise treats an empty array as unbound.
+( cd "${PROJECT_DIR}" && mvn clean package ${SETTINGS_ARG[@]+"${SETTINGS_ARG[@]}"} \
     -DdescriptorGenBinary="${DGEN}" \
     -DmuleAstBinary="${MAST}" \
-    -DconnectorRepositoryUrl="${NEXUS_SNAPSHOTS_URL}" \
+    -DconnectorRepositoryUrl="${REPO_URL}" \
     -DconnectorRepositoryIds="versionless-connectors" \
-    -DconnectorVersionStrategy="LATEST_SNAPSHOT" \
-    -DswitchValidatorRepositoryUrl="${NEXUS_SNAPSHOTS_URL}" \
-    -DswitchValidatorRepositoryId="versionless-validator" )
+    -DconnectorVersionStrategy="${CONNECTOR_VERSION_STRATEGY}" \
+    -DswitchValidatorRepositoryUrl="${REPO_URL}" \
+    -DswitchValidatorRepositoryId="versionless-validator" \
+    -DswitchValidatorVersion="${VALIDATOR_VERSION}" )
 
 JAR="$(ls -1 "${PROJECT_DIR}"/target/*-mule-application-versionless.jar 2>/dev/null | head -1 || true)"
 if [ -z "${JAR}" ]; then

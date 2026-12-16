@@ -110,6 +110,7 @@ if [[ -z "$java_bin" ]]; then
   echo "ERROR: no JDK 17+ found. Set JAVA_HOME to a JDK 17+ install, or install one" >&2
   echo "       (macOS: 'brew install openjdk@17'; Linux: a temurin/openjdk 17 package;" >&2
   echo "       Windows: 'winget install EclipseAdoptium.Temurin.17.JDK', then reopen the shell)." >&2
+  echo "       Windows also needs bash on PATH to run this script (Git for Windows or WSL); PowerShell can launch it." >&2
   exit 1
 fi
 if [[ -n "${VERSIONLESS_VALIDATOR_JAR:-}" ]]; then

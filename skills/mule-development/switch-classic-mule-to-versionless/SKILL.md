@@ -179,7 +179,7 @@ java -version     # needs JDK 17+ (the switchability gate, Step 2) — or set JA
 Node is assumed present; if `node --version` shows older than 18, tell the user to upgrade to
 Node 18+ before running the switch. Only the switch script needs Node; the gate needs only a JDK.
 
-**Windows.** Run the commands from Git Bash (Claude Code on Windows already uses it). The switch and
+**Windows.** The scripts need `bash` on PATH (Git for Windows or WSL provides it); you can launch them from PowerShell or Git Bash. The switch and
 the gate work there. **Building the jar does not** — see Step 5. If a script fails with
 `$'\r': command not found`, it was checked out with CRLF line endings: set
 `git config core.autocrlf input` and re-checkout (the repo's `.gitattributes` forces LF for `*.sh`).

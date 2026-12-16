@@ -89,26 +89,34 @@ copies the project into `target/versionless-staging/` (excluding `target/` and `
 writes everything into that staged copy, leaving source untouched. Either way, once the gate
 passes it:
 
-1. Reads `pom.xml` (and its local parent chain) and finds every **connector** —
+1. Reads `pom.xml` (and its local parent chain) and collects every **candidate** —
    a `<dependency>` with `<classifier>mule-plugin</classifier>` that is **not**
-   test-scoped. **The `<classifier>` is the sole discriminator of what a dependency
-   is: ONLY `mule-plugin` is a connector.** A dependency on another Mule app
-   (`<classifier>mule-application</classifier>`) or a Mule domain
-   (`<classifier>mule-domain</classifier>`) is **never** a connector — it is **never**
-   commented out of the pom and **never** written to `project-manifest.json`, even if
-   its `groupId`/`artifactId` happens to coincide with a migrated connector's. The
-   script then keeps only the `mule-plugin` deps **actually used in the app's Mule code**
-   (their XML namespace appears in `src/main/mule`). A connector declared as a
-   dependency but never referenced in a flow is dropped from the manifest; if it is
-   declared in the **child** pom it is also commented out there (it serves no purpose
-   on the versionless runtime, and the comment keeps its coordinates recoverable),
-   while one inherited from a **parent** pom is left in place (parent POMs are never
-   edited) and the script warns. Test-scoped mule-plugins (MUnit tooling) are
-   skipped. **Runtime-provided modules** — currently
+   test-scoped. **The `<classifier>` does NOT tell a connector from a non-connector**: a
+   Mule application or domain published to Exchange is consumed with the *same*
+   `<classifier>mule-plugin</classifier>` as a real connector. So each candidate is then
+   **classified by its own artifact `<packaging>`**, read from the dependency's `.pom` in
+   the local Maven repo (`~/.m2/repository`, or `$MAVEN_LOCAL_REPO`):
+   - `mule-extension` → a **connector**.
+   - `mule-application` / `mule-domain` → a Mule app/domain packaged as a plugin (consumed
+     via `<import>`/`<flow-ref>`, contributing no namespace) — **not a connector**: left in
+     place in the pom and never written to `project-manifest.json` (reported under
+     `appOrDomainDependencies[]`).
+   - pom **not resolvable** in the local repo → packaging unknown → **fall back** to the
+     XML used-in-code heuristic (below). If still unresolved it is left in place and
+     reported under `unclassified[]` for manual review — never commented out.
+
+   A confirmed connector is written to the manifest only when it is **actually used in the
+   app's Mule code** (its XML namespace appears in `src/main/mule`). A confirmed connector
+   that is declared but **not** referenced is dropped from the manifest; if it is in the
+   **child** pom it is also commented out there (recorded in `declaredButUnused[]`), while a
+   parent-pom one is left in place (parent POMs are never edited). Test-scoped mule-plugins
+   (MUnit tooling) are skipped. **Runtime-provided modules** — currently
    `org.mule.modules:mule-apikit-module` (APIkit) — are a special case: their
    `<dependency>` is commented out of the child pom like a migrated connector, but they
    are deliberately **not** written to the manifest, because the versionless runtime
-   supplies them itself.
+   supplies them itself. A `mule-domain` *classifier* on a block is also a belt-and-braces
+   guard in the pom rewriter: such a block is never commented out even if its GA coincides
+   with a migrated connector's.
 2. Derives each connector's Mule XML namespace / prefix (e.g. `http`, `salesforce`,
    `os`) and cross-checks it against the namespaces actually declared in the app's Mule
    XML — this is the **used-in-code gate** (Step 1). The prefix is used only to decide
@@ -201,16 +209,21 @@ pass the project root for an in-place switch, or the staging dir (`report.stagin
 
 ### Rules that always apply
 
-0. **Classifier is the sole discriminator — a rigid rule.** Whether a `<dependency>`
-   is a connector depends ONLY on its `<classifier>`. `mule-plugin` is a connector
-   (migrated). `mule-application` and `mule-domain` dependencies are NOT connectors:
-   they are never commented out of the pom and never written to
-   `project-manifest.json`. Nothing else overrides this — not the GA, not usage in
-   code. This must not change.
+0. **Artifact packaging is the discriminator — a rigid rule.** The `<classifier>`
+   (always `mule-plugin`) only decides candidacy; what a dependency actually *is* comes
+   from its own artifact `<packaging>`, read from its `.pom` in the local Maven repo:
+   `mule-extension` = connector (migrated); `mule-application` / `mule-domain` = a Mule
+   app/domain packaged as a plugin, which is **never** a connector — never written to
+   `project-manifest.json` and never commented out of the pom. When the dependency pom is
+   not in the local repo the packaging is unknown and the script falls back to the XML
+   used-in-code heuristic; a candidate it still cannot confirm is **left in place** and
+   reported under `unclassified[]`, never commented out. (A `mule-domain` *classifier* on a
+   block is also a belt-and-braces guard: such a block is never commented out even on a GA
+   collision with a migrated connector.)
 1. **The manifest artifactId is the pom's, never invented.** Each connector's manifest
    `artifactId` is copied verbatim from its pom `<dependency>` — never hand-write a
-   different value. The script also derives each connector's XML prefix purely to run the
-   used-in-code gate; when that prefix is unconfirmed the connector lands in
+   different value. The XML prefix is derived purely to decide whether a *confirmed*
+   connector is used; a confirmed connector whose prefix is not found lands in
    `declaredButUnused[]` and is **dropped** from the manifest. If such a connector really
    is used (its real XML prefix differs from what the artifactId implied), that is a false
    drop — reconcile it against the app's XML before accepting the result, rather than
@@ -324,8 +337,10 @@ Read the JSON report:
 - **`stagingDir`** — where the staged versionless copy will be written (`<projectDir>/target/versionless-staging`), or `null` when editing source in place.
 - **`connectors[]`** — the final, merged manifest (each `{ groupId, artifactId }`, artifactId = the pom's Maven artifactId): retained + newly added.
 - **`existingRetained[]`** — connector artifactIds carried over from a manifest found in source.
-- **`newlyAdded[]`** — connectors migrated on this run (declared **and** used in code); empty means the source declares no new connectors.
-- **`declaredButUnused[]`** — mule-plugin deps whose namespace is not used in `src/main/mule`; excluded from the manifest. Child-pom ones are commented out of the pom; parent-pom ones are left in place (parent POMs are not edited).
+- **`newlyAdded[]`** — connectors (packaging `mule-extension`, or used-in-code when packaging was unknown) migrated on this run and commented out of the child pom; empty means the source declares no new connectors.
+- **`declaredButUnused[]`** — **confirmed** connectors (packaging `mule-extension`) whose namespace is not used in `src/main/mule`; dropped from the manifest. Child-pom ones are commented out of the pom; parent-pom ones are left in place (parent POMs are not edited).
+- **`appOrDomainDependencies[]`** — deps that are a Mule **application/domain packaged as a `mule-plugin`** (packaging `mule-application`/`mule-domain`); **not** connectors — left in place in the pom and never written to the manifest.
+- **`unclassified[]`** — mule-plugin deps whose packaging could not be read (their `.pom` is not in the local Maven repo) **and** whose namespace is not used; left in place, not manifested, reported for manual classification. Resolve dependencies (`mvn dependency:resolve`) and re-run for authoritative classification.
 - **`manifestExcluded[]`** — runtime-provided modules (e.g. `mule-apikit-module`) that are commented out of the pom but intentionally **not** written to the manifest.
 - **`skipped[]`** — test-scoped mule-plugins that are intentionally excluded.
 - **`xmlPrefixes[]`** — the connector namespaces actually used in the app's Mule XML (the "used in code" set).
@@ -333,11 +348,15 @@ Read the JSON report:
 - **`pomVersionlessChanges[]`** — the packaging + mule-maven-plugin version edits that will be applied to the pom (empty if already versionless).
 - **`warnings[]`** — unresolved versions, parent-declared connectors, unused deps, a parent pom outside the project root (under `--stage`), or a packaging/plugin edit that must be done manually (e.g. the plugin version lives in a parent pom).
 
-Review **`declaredButUnused[]`**: an entry there is either genuinely unused (correctly
-dropped) or a connector whose real XML prefix differs from what was derived from its
-artifactId (a false drop). Cross-check against `xmlPrefixes[]`; if a listed connector
-IS used, add it to the manifest manually (as `{ groupId: "org.mule.versionless.connectors",
-artifactId: "<its-pom-artifactId>" }`) and restore its dependency, rather than guessing.
+Review **`declaredButUnused[]`**: each entry is a *confirmed* connector (packaging
+`mule-extension`) whose namespace was not found in `src/main/mule` — either genuinely
+unused, or used under an XML prefix that differs from the one derived from its artifactId
+(a false "unused" reading). It has been dropped from the manifest and (child pom) commented
+out. Cross-check against `xmlPrefixes[]`; if a listed entry IS used, add it to the manifest
+manually (as `{ groupId: "org.mule.versionless.connectors", artifactId: "<its-pom-artifactId>" }`)
+and restore its dependency. Also review **`unclassified[]`** (packaging unknown — resolve
+dependencies and re-run) and confirm **`appOrDomainDependencies[]`** entries really are
+app/domain-as-plugin deps, which correctly stay as ordinary pom dependencies.
 
 ### Step 4: Get confirmation, then switch
 
@@ -425,13 +444,18 @@ with `--stage`.)
   discard it, just delete that dir (keep `target/` in `.gitignore`, usually already there).
   ❌ Don't hand-edit the pom to "make it versionless" — let the script flip packaging and
   the plugin version so both stay consistent.
-- **Reconcile false drops.** The manifest `artifactId` is always the pom's Maven
-  artifactId — but whether a connector is *kept* depends on matching its derived XML
-  prefix against `xmlPrefixes[]`. ✅ When a connector in `declaredButUnused[]` IS actually
-  used (its real prefix differs from the one derived from its artifactId, e.g.
-  `mule-objectstore-connector` → `os`), restore it: add `{ groupId:
+- **Resolve dependencies first for authoritative classification.** The connector/non-connector
+  call is made from each dependency's own `.pom` in the local Maven repo. ✅ Run the app's
+  build or `mvn dependency:resolve` before switching so every `mule-plugin` dep's pom is
+  present — then nothing lands in `unclassified[]`. ❌ Don't trust a run with a large
+  `unclassified[]`; those deps fell back to the XML heuristic and were left in place.
+- **Reconcile false drops.** ✅ When a connector in `declaredButUnused[]` IS actually used
+  (its real XML prefix differs from the one derived from its artifactId, e.g.
+  `mule-objectstore-connector` → `os`), add `{ groupId:
   "org.mule.versionless.connectors", artifactId: "<its-pom-artifactId>" }` to the manifest
-  and uncomment its dependency. ❌ Don't accept a drop without checking `xmlPrefixes[]`.
+  and restore its (commented-out) dependency. ❌ Don't accept a drop without checking
+  `xmlPrefixes[]`. ✅ Leave `appOrDomainDependencies[]` entries as ordinary pom dependencies —
+  they are correctly not manifest entries.
 - **Empty is valid.** ✅ A core-only app correctly produces an empty `connectors`
   array — it is still versionless. Don't treat that as an error.
 
@@ -449,16 +473,24 @@ and re-run if you want the version resolved for the report.
 `<classifier>mule-plugin</classifier>` and is not `<scope>test</scope>` (test-scoped
 plugins are intentionally skipped). Check `manifestExcluded[]` — runtime-provided
 modules such as `mule-apikit-module` are commented out of the pom but intentionally kept
-out of the manifest (the runtime supplies them), so this is expected. Otherwise check
-`declaredButUnused[]` — the connector's namespace was not found in `src/main/mule`, so it
-was treated as unused (and, if it was in the child pom, commented out there). If it really
-is used, its XML prefix differs from the one derived from its artifactId; add it to the
-manifest manually (`{ "groupId": "org.mule.versionless.connectors", "artifactId":
-"<its-pom-artifactId>" }`) and uncomment the dependency.
+out of the manifest (the runtime supplies them), so this is expected. Check
+`appOrDomainDependencies[]` — if it is a Mule app/domain packaged as a `mule-plugin`
+(`<packaging>mule-application</packaging>`/`mule-domain`, consumed via `<import>`/`<flow-ref>`),
+it is correctly absent from the manifest. Check `unclassified[]` — its `.pom` was not in the
+local Maven repo, so it fell back to the XML heuristic and was left in place; run
+`mvn dependency:resolve` and re-run. Otherwise check `declaredButUnused[]` — it is a
+confirmed connector whose namespace was not found in `src/main/mule`, so it was dropped
+(and, if in the child pom, commented out). If it really is used, its XML prefix differs
+from the one derived from its artifactId; add it to the manifest manually
+(`{ "groupId": "org.mule.versionless.connectors", "artifactId": "<its-pom-artifactId>" }`)
+and restore the dependency. For a genuine app/domain-as-plugin, leave it as an
+ordinary pom dependency.
 
-**A connector dependency was not commented out:** it is declared in a parent POM
-(the script only edits the child pom) or the block contained a nested comment — check
-`warnings[]`. Comment it out manually in that case.
+**A dependency was not commented out:** it is declared in a parent POM (the script only
+edits the child pom), it is an `appOrDomainDependencies[]` or `unclassified[]` entry
+(deliberately left in place), or the block contained a nested comment — check `warnings[]`.
+Comment it out manually only once you have confirmed it is a used connector (not a Mule
+app/domain-as-plugin dependency).
 
 **Packaging or plugin version was not changed (a warning says so):** the child pom has
 no `<packaging>` element, its packaging is something other than `mule-application`, or

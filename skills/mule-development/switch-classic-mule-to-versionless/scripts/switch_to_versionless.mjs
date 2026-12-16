@@ -559,7 +559,11 @@ function main() {
     const r = spawnSync("bash", [validateSh, projectDir, "--out", reportPath], { encoding: "utf8" });
     const code = r.status;
     if (code === 0) {
-      report.gate = { status: "passed", exitCode: 0, reportPath };
+      // An already-versionless pom: the validator prints ALREADY VERSIONLESS and writes no report, so do
+      // not point at a stale one from an earlier run. The switch below is then a no-op re-run.
+      report.gate = /ALREADY VERSIONLESS/.test(String(r.stdout || ""))
+        ? { status: "already-versionless", exitCode: 0, reportPath: null }
+        : { status: "passed", exitCode: 0, reportPath };
     } else {
       const blocked = code === 3;
       report.gate = { status: blocked ? "blocked" : "failed-closed", exitCode: code, reportPath };

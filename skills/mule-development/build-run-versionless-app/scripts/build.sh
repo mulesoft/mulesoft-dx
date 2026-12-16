@@ -62,7 +62,8 @@ fi
 
 SETTINGS_ARG=()
 SETTINGS_TMP=""
-cleanup() { [ -n "${SETTINGS_TMP}" ] && rm -f "${SETTINGS_TMP}"; return 0; }
+BUILD_LOG=""
+cleanup() { [ -n "${SETTINGS_TMP}" ] && rm -f "${SETTINGS_TMP}"; [ -n "${BUILD_LOG}" ] && rm -f "${BUILD_LOG}"; return 0; }
 trap cleanup EXIT
 CONNECTOR_ARGS=()
 if [ -n "${CONNECTOR_REPOSITORY_URL:-}" ]; then
@@ -97,12 +98,14 @@ echo "    mule-ast:        ${MAST}"
 echo "    validator:       ${VALIDATOR_VERSION} from ${VALIDATOR_REPO}"
 echo "    connectors:      ${CONNECTOR_REPOSITORY_URL:-Anypoint Exchange (plugin default)}"
 
+# Keep a copy of the Maven log (outside target/, which `clean` wipes) to check that the switch gate ran.
+BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/versionless-build.XXXXXX")"
 ( cd "${PROJECT_DIR}" && mvn clean package ${SETTINGS_ARG[@]+"${SETTINGS_ARG[@]}"} \
     -DdescriptorGenBinary="${DGEN}" \
     -DmuleAstBinary="${MAST}" \
     -DswitchValidatorVersion="${VALIDATOR_VERSION}" \
     -DswitchValidatorRepositoryUrl="${VALIDATOR_REPO}" \
-    ${CONNECTOR_ARGS[@]+"${CONNECTOR_ARGS[@]}"} )
+    ${CONNECTOR_ARGS[@]+"${CONNECTOR_ARGS[@]}"} ) 2>&1 | tee "${BUILD_LOG}"
 
 JAR="$(ls -1 "${PROJECT_DIR}"/target/*-mule-application-versionless.jar 2>/dev/null | head -1 || true)"
 if [ -z "${JAR}" ]; then
@@ -113,6 +116,12 @@ fi
 
 echo ""
 echo "Built: ${JAR}"
+if grep -q 'Validating versionless switchability' "${BUILD_LOG}"; then
+  echo "       switch gate ran (validate-switch goal)  ✓"
+else
+  echo "WARNING: the switch gate did NOT run: this mule-maven-plugin build has no validate-switch goal," >&2
+  echo "         so -DswitchValidatorVersion was ignored. Use a plugin build that includes it." >&2
+fi
 # Capture the listing first: piping unzip straight into `grep -q` lets grep close the
 # pipe on the first match, and under `set -o pipefail` unzip's SIGPIPE fails the check.
 listing="$(unzip -l "${JAR}")"

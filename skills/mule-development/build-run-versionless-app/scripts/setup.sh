@@ -34,7 +34,11 @@ if [ -n "${MULE_MAVEN_PLUGIN_LOCAL_DIR:-}" ]; then
   # Unpublished plugin: build the plugin checkout and install it into ~/.m2.
   echo "    installing local plugin build from ${MULE_MAVEN_PLUGIN_LOCAL_DIR}"
   (cd "${MULE_MAVEN_PLUGIN_LOCAL_DIR}" && mvn -q -DskipTests install)
-  echo "    installed local build into ${PLUGIN_DST}"
+  # Report the version actually installed (a checkout is usually a -SNAPSHOT), not the default.
+  VERSION="$(cd "${MULE_MAVEN_PLUGIN_LOCAL_DIR}" && mvn -q help:evaluate -Dexpression=project.version -DforceStdout 2>/dev/null || true)"
+  VERSION="${VERSION:-unknown}"
+  echo "    installed local build ${VERSION} into ${PLUGIN_DST}"
+  echo "    (the app pom's mule-maven-plugin version must match; the switch writes 4.11.0-SNAPSHOT)"
 else
   case "${VERSION}" in
     *-SNAPSHOT)

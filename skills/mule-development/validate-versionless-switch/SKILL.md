@@ -57,7 +57,7 @@ upgrade-mule-app).
 | Category | Can BLOCK | Examples |
 | --- | --- | --- |
 | `dataweave` | yes | readers, writers and modules the versionless DataWeave engine does not support; `java!` imports |
-| `flow` | yes | core and connector elements the versionless runtime does not run (for example `scatter-gather`, `until-successful`); connector elements that do not match the bundled XSD (`flow.xsd.invalid`) |
+| `flow` | yes | core and connector elements the versionless runtime does not run (for example `until-successful`; `scatter-gather` is supported); connector elements that do not match the bundled XSD (`flow.xsd.invalid`) |
 | `connector` | yes | a Mule namespace with no versionless connector (one finding per namespace); a global element the connector does not have; OAuth grants; `<os:*>` is INFO |
 | `config` | yes | `${secure::…}`, `<secure-properties:config>` (BLOCK); prefix dispatchers, dynamic property file names (INFO) |
 | `project` | yes | multi-module pom, in-tree parent pom, `mule-domain` / `mule-policy` packaging, top-level `<import>` |
@@ -114,8 +114,7 @@ Environment overrides:
 
 ## Workflow
 
-Use the **absolute path** of `scripts/validate.sh` from the "skill is now active"
-message. Do not make relative `../scripts/...` paths; the working directory can
+Use the **absolute path** of `scripts/validate.sh` under the skill's base directory (the "skill is now active" message in Cline/Vibes; "Base directory for this skill" in Claude Code). Do not make relative `../scripts/...` paths; the working directory can
 change between turns.
 
 ### Step 1: Find the project root or the app jar

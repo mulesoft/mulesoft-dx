@@ -78,7 +78,7 @@ switchability** — it runs the switch validator (the sibling
 anything. The gate is **enforced by the script itself**: `switch_to_versionless.mjs`
 runs the sibling `validate.sh` before planning or writing, and exits `3` (blocked) or `1`
 (validator could not run) with nothing written. The result is in the report's `gate` field
-(`passed` / `blocked` / `failed-closed`). **There is no override — the switch is never
+(`passed` / `blocked` / `failed-closed`, or `already-versionless` with no report when the pom is already switched — a re-run is then a no-op). **There is no override — the switch is never
 performed without the validator running first.** The validator writes its report into the
 project at `target/<projectDir>-versionless-switch-report.json` (git-ignored, under
 `target/`) — the **same project-local location the validate skill uses**, never the OS temp
@@ -196,7 +196,7 @@ handled.
 ## Bundled scripts
 
 This skill ships scripts under `scripts/`. Invoke them by the **absolute path**
-given in the "skill is now active" message — do not construct relative
+under the skill's base directory (the "skill is now active" message in Cline/Vibes; "Base directory for this skill" in Claude Code) — do not construct relative
 `../scripts/...` paths (the working directory shifts between turns).
 
 | Script | Purpose | Output |

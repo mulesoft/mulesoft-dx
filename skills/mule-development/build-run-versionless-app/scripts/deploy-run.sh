@@ -15,7 +15,8 @@
 #   deploy <jar> [name]           POST /apps {"name","path"} — registers one route per flow. name defaults
 #                                 to the jar's file stem, sanitized to A-Za-z0-9._- (max 128)
 #   run <app>/<flow> [body]       POST http://:8081/<app>/<flow> with an optional JSON body and the
-#                                 x-muleversionless-appname: <app> header
+#                                 x-muleversionless-appname: <app> header (MULE_APP_NAME overrides
+#                                 the header when the first path segment is not the app name)
 #   list                          GET /apps
 #   undeploy <app>                DELETE /apps/<app>
 #
@@ -23,21 +24,25 @@
 #      MULE_CONNECTOR_DIR — where the runtime dlopens connector libraries from. If unset, this
 #      script uses the connectors/ dir next to the mule-server it found in the tools cache. The
 #      runtime's own default is /opt/mule/connectors, which the skill does not populate.
+#      MULE_MAX_PAYLOAD_BYTES (1048576) and MULE_RESTRICT_LOOPBACK (true) default to the values the
+#      runtime image sets; the bare binary refuses to start without MULE_MAX_PAYLOAD_BYTES.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# mule-server + the runtime connector libraries are NOT checked in; they ship only in the
-# linux-amd64 host-lane runtime-tools ZIP. The darwin/arm64 cross ZIP that setup.sh pulls on a
-# Mac carries only descriptor-gen + mule-ast, so deploy/run works on linux-amd64 (or a locally
-# built runtime) — on a darwin host it is out of scope (the "until the build" handover stops at
-# build.sh). This script therefore locates mule-server in the Nexus-tools cache, not a bundled bin/.
+# mule-server + the runtime connector libraries are NOT checked in; they come in the
+# runtime-tools ZIP that setup.sh pulls (linux-amd64, and darwin-arm64 since 0.1.1; other
+# classifiers may carry only descriptor-gen + mule-ast). This script therefore locates
+# mule-server in the Nexus-tools cache, not a bundled bin/.
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
 SERVER="$(find "${TOOLS_CACHE}" -type f -name mule-server 2>/dev/null | head -1 || true)"
 # The runtime dlopens connectors from this dir at deploy time. Honor a caller-provided
 # MULE_CONNECTOR_DIR; otherwise use the connectors/ dir alongside the resolved server, if any.
 CONNECTOR_DIR="${MULE_CONNECTOR_DIR:-}"
 if [ -z "${CONNECTOR_DIR}" ] && [ -n "${SERVER}" ]; then
-  CONNECTOR_DIR="$(dirname "${SERVER}")/connectors"
+  # The runtime-tools ZIP puts connectors/ next to bin/ (bin/mule-server, connectors/...).
+  for d in "$(dirname "${SERVER}")/../connectors" "$(dirname "${SERVER}")/connectors"; do
+    if [ -d "${d}" ]; then CONNECTOR_DIR="$(cd "${d}" && pwd)"; break; fi
+  done
 fi
 CONTROL_PORT="${MULE_CONTROL_PORT:-9090}"
 APP_PORT="${MULE_APP_PORT:-8081}"
@@ -54,13 +59,15 @@ case "${cmd}" in
     fi
     if [ -z "${SERVER}" ] || [ ! -x "${SERVER}" ]; then
       echo "ERROR: no mule-server in ${TOOLS_CACHE}." >&2
-      echo "       deploy/run needs the linux-amd64 host-lane runtime-tools (mule-server +" >&2
-      echo "       connector libs); the darwin cross ZIP ships only the build tools. Run this" >&2
-      echo "       on linux-amd64, or point MULE_CONNECTOR_DIR + a locally built mule-server." >&2
+      echo "       deploy/run needs runtime-tools that ship mule-server + connector libs" >&2
+      echo "       (linux-amd64, darwin-arm64); this host's classifier ships only the build tools." >&2
+      echo "       Run on one of those, or point MULE_CONNECTOR_DIR + a locally built mule-server." >&2
       echo "       The 'until the build' path (setup.sh -> build.sh) does not need this." >&2
       exit 1
     fi
     MULE_CONTROL_PORT="${CONTROL_PORT}" MULE_APP_PORT="${APP_PORT}" MULE_CONNECTOR_DIR="${CONNECTOR_DIR}" \
+      MULE_MAX_PAYLOAD_BYTES="${MULE_MAX_PAYLOAD_BYTES:-1048576}" \
+      MULE_RESTRICT_LOOPBACK="${MULE_RESTRICT_LOOPBACK:-true}" \
       "${SERVER}" >"${LOGFILE}" 2>&1 &
     echo $! > "${PIDFILE}"
     # Poll /health rather than sleep — the server binds in well under a second, but be robust.
@@ -77,7 +84,11 @@ case "${cmd}" in
     ;;
   stop)
     if [ -f "${PIDFILE}" ]; then
-      kill "$(cat "${PIDFILE}")" 2>/dev/null || true; rm -f "${PIDFILE}"; echo "stopped."
+      pid="$(cat "${PIDFILE}")"; kill "${pid}" 2>/dev/null || true
+      # Wait for it to exit (shutdown flushes telemetry for a few seconds) so a following
+      # `start` does not hit "Address already in use".
+      for _ in $(seq 1 60); do kill -0 "${pid}" 2>/dev/null || break; sleep 0.25; done
+      rm -f "${PIDFILE}"; echo "stopped."
     else
       echo "no pidfile; nothing to stop."
     fi
@@ -86,14 +97,15 @@ case "${cmd}" in
     jar="$(cd "$(dirname "${1:?usage: deploy <jar> [name]}")" && pwd)/$(basename "${1}")"
     name="${2:-$(basename "${jar}" .jar | tr -c 'A-Za-z0-9._\n-' '_' | cut -c1-128)}"
     case "${name}" in *[!A-Za-z0-9._-]*|"") echo "ERROR: app name must be 1-128 chars of A-Za-z0-9._-" >&2; exit 2 ;; esac
+    jar_json="$(printf '%s' "${jar}" | sed 's/\\/\\\\/g; s/"/\\"/g')"   # JSON-escape \ and "
     curl -fsS -XPOST "${CONTROL}/apps" -H 'content-type: application/json' \
-      -d "{\"name\":\"${name}\",\"path\":\"${jar}\"}"
+      -d "{\"name\":\"${name}\",\"path\":\"${jar_json}\"}"
     echo
     ;;
   run)
     route="${1:?usage: run <app>/<flow> [body]}"; body="${2:-{\}}"
     curl -fsS -XPOST "http://127.0.0.1:${APP_PORT}/${route}" \
-      -H "x-muleversionless-appname: ${route%%/*}" \
+      -H "x-muleversionless-appname: ${MULE_APP_NAME:-${route%%/*}}" \
       -H 'content-type: application/json' -d "${body}"
     echo
     ;;

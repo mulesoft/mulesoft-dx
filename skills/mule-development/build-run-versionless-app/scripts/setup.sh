@@ -7,7 +7,8 @@
 # Part of build-run-versionless-app skill.
 #
 # Make mule-maven-plugin resolvable by Maven (public Nexus release, or a local build), then pull the
-# build-time native tools (descriptor-gen, mule-ast) from public Nexus, falling back to the internal Nexus. Idempotent.
+# build-time native tools (descriptor-gen, mule-ast) from public Nexus, falling back to the internal Nexus,
+# and the versionless-core-descriptors zip from public Nexus. Idempotent.
 # Connectors and the switch validator are NOT fetched here: build.sh lets the plugin resolve them
 # (connectors from Anypoint Exchange, the validator from public Nexus).
 #
@@ -100,8 +101,8 @@ fi
 chmod +x "${DGEN}" "${MAST}" 2>/dev/null || true
 
 echo "==> Verifying the build binaries run on this host"
-# The plugin at 8b62aa54 never shells out to 'descriptor-gen core' (the runtime binaries own
-# the core model now), so the cheapest proof the binary is runnable on this OS/arch is --help.
+# The cheapest proof a binary is runnable on this OS/arch is --help. (descriptor-gen 0.1.1+ has no
+# `core` subcommand: the core model comes from versionless-core-descriptors, step 3 below.)
 if ! "${DGEN}" --help >/dev/null 2>&1; then
   echo "ERROR: '${DGEN}' failed to run on this host — likely an OS/arch mismatch." >&2
   exit 1
@@ -110,6 +111,12 @@ if ! "${MAST}" --help >/dev/null 2>&1; then
   echo "ERROR: '${MAST}' failed to run on this host — likely an OS/arch mismatch." >&2
   exit 1
 fi
+
+# ---- 3. core descriptors: versionless-core-descriptors zip from public Nexus ---------------------
+# The built-in Mule descriptors (core, ee, runtime-provided modules) are published, not generated.
+# build.sh hands them to the plugin; connector descriptors come from each bundle on Exchange.
+echo "==> Resolving versionless-core-descriptors (public Nexus)"
+CORE_DIR="$("${SKILL_DIR}/scripts/resolve-core-descriptors.sh")"
 
 echo "==> Checking toolchain"
 command -v mvn  >/dev/null 2>&1 || { echo "ERROR: mvn not found on PATH (need Maven 3.8+)." >&2; exit 1; }
@@ -120,4 +127,5 @@ echo "Setup complete."
 echo "  plugin:         ~/.m2 (mule-maven-plugin ${VERSION})"
 echo "  descriptor-gen: ${DGEN}"
 echo "  mule-ast:       ${MAST}"
+echo "  core descr.:    ${CORE_DIR}"
 echo "Next: scripts/build.sh <project-dir>"

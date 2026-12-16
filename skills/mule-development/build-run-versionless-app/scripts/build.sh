@@ -7,7 +7,11 @@
 # Part of build-run-versionless-app skill.
 #
 # Package a versionless Mule app: `mvn package` drives the Nexus-pulled descriptor-gen +
-# mule-ast binaries (from setup.sh). The mule-maven-plugin resolves, by GAV through Maven Resolver:
+# mule-ast binaries (from setup.sh). The built-in Mule Core descriptor comes from the
+# versionless-core-descriptors zip on public Nexus, and each connector's dsl.json + schema.xsd from
+# its bundle on Exchange — neither is generated. The plugin's descriptor-gen calls go to
+# scripts/descriptor-gen-shim.sh, which copies them (it generates only for a bundle that ships none).
+# The mule-maven-plugin resolves, by GAV through Maven Resolver:
 #   - the switch VALIDATOR jar (the validate-phase gate) from PUBLIC MuleSoft Nexus (releases);
 #   - each CONNECTOR bundle declared in project-manifest.json from Anypoint EXCHANGE
 #     (the plugin's default repository id `anypoint-exchange-v3`).
@@ -22,6 +26,9 @@
 # Env overrides:
 #   VERSIONLESS_VALIDATOR_VERSION  validator release to gate with (default: newest release; 0.1.0 if unreachable).
 #   VERSIONLESS_VALIDATOR_REPO     validator repo base URL (default public MuleSoft releases).
+#   CORE_DESCRIPTORS_VERSION / CORE_DESCRIPTORS_ZIP
+#                        core-descriptors release (default: newest) or a local zip; see resolve-core-descriptors.sh.
+#   MAVEN_LOCAL_REPO     local Maven repository, if not ~/.m2/repository (where the shim finds fetched bundles).
 #   CONNECTOR_REPOSITORY_URL / CONNECTOR_REPOSITORY_IDS / CONNECTOR_VERSION_STRATEGY
 #                        connector source. Default: the plugin's Anypoint Exchange repository.
 #                        For a dev build against internal CI snapshots set e.g.
@@ -48,6 +55,14 @@ if [ -z "${DGEN}" ] || [ -z "${MAST}" ]; then
   echo "ERROR: descriptor-gen / mule-ast not found under ${TOOLS_CACHE} — run scripts/setup.sh first." >&2
   exit 1
 fi
+
+# Core descriptors from public Nexus (cached by setup.sh; re-resolved here so a version override applies).
+# The shim serves the plugin's `descriptor-gen core` from them and a connector's `generate` from the sidecars
+# its Exchange bundle ships (found in the local repo the plugin resolved it into).
+CORE_DESCRIPTORS_DIR="$("${SKILL_DIR}/scripts/resolve-core-descriptors.sh")"
+export CORE_DESCRIPTORS_DIR DESCRIPTOR_GEN_REAL="${DGEN}" MAVEN_LOCAL_REPO="${MAVEN_LOCAL_REPO:-$HOME/.m2/repository}"
+DGEN_SHIM="${SKILL_DIR}/scripts/descriptor-gen-shim.sh"
+chmod +x "${DGEN_SHIM}" 2>/dev/null || true
 
 VALIDATOR_REPO="${VERSIONLESS_VALIDATOR_REPO:-https://repository.mulesoft.org/nexus/content/repositories/releases}"
 # Same default as the validate-versionless-switch skill: the newest release on the repo, so the build gate
@@ -93,7 +108,7 @@ if [ -n "${MAVEN_SETTINGS:-}" ]; then
 fi
 
 echo "==> Packaging ${PROJECT_DIR}"
-echo "    descriptor-gen:  ${DGEN}"
+echo "    descriptor-gen:  ${DGEN} (core: ${CORE_DESCRIPTORS_DIR})"
 echo "    mule-ast:        ${MAST}"
 echo "    validator:       ${VALIDATOR_VERSION} from ${VALIDATOR_REPO}"
 echo "    connectors:      ${CONNECTOR_REPOSITORY_URL:-Anypoint Exchange (plugin default)}"
@@ -101,7 +116,7 @@ echo "    connectors:      ${CONNECTOR_REPOSITORY_URL:-Anypoint Exchange (plugin
 # Keep a copy of the Maven log (outside target/, which `clean` wipes) to check that the switch gate ran.
 BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/versionless-build.XXXXXX")"
 ( cd "${PROJECT_DIR}" && mvn clean package ${SETTINGS_ARG[@]+"${SETTINGS_ARG[@]}"} \
-    -DdescriptorGenBinary="${DGEN}" \
+    -DdescriptorGenBinary="${DGEN_SHIM}" \
     -DmuleAstBinary="${MAST}" \
     -DswitchValidatorVersion="${VALIDATOR_VERSION}" \
     -DswitchValidatorRepositoryUrl="${VALIDATOR_REPO}" \

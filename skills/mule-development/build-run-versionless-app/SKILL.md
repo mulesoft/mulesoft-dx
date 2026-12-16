@@ -4,9 +4,9 @@ description: >
   Build a versionless Mule application to a deployable jar and run it on the
   versionless runtime — no IDE, no platform connection. Nothing is vendored: the
   build tools (descriptor-gen, mule-ast) come from public Nexus (internal Nexus as
-  fallback), the plugin and the switch validator from public Nexus, and the connector bundles from
-  Anypoint Exchange, so `mvn package` gates
-  switchability, generates connector schemas + the artifact AST, and the runtime
+  fallback), the plugin, the switch validator and the core descriptors from public Nexus, and the
+  connector bundles (with their descriptors) from Anypoint Exchange, so `mvn package` gates
+  switchability, stages the core + connector descriptors, generates the artifact AST, and the runtime
   deploys and serves the flows over HTTP. TRIGGER when: user asks to "build/package
   a versionless Mule app", "run/deploy a versionless app", "test the versionless
   build end-to-end", "generate the artifact.ast", or "start the versionless
@@ -51,7 +51,15 @@ artifact comes from the registry that publishes it, at setup/build time:
 | `mule-maven-plugin` release | public MuleSoft Nexus (releases) |
 | switch **validator** jar (`versionless-validator`) | public MuleSoft Nexus (releases) |
 | connector **bundles** | Anypoint **Exchange** (the plugin's default `anypoint-exchange-v3` repository) |
+| **core descriptors** (`versionless-core-descriptors` zip: built-in `mule`, `ee` and runtime-provided modules — extension model, DSL, XSD) | public MuleSoft Nexus (releases), newest by default |
 | build tools (`descriptor-gen`, `mule-ast`) | public MuleSoft Nexus (releases) first; if no release is published, the internal Nexus snapshot (`versionless-runtime-tools`) |
+
+Descriptors are **taken, not generated**: the Mule Core descriptor comes from the core-descriptors
+zip and each connector's `dsl.json` + `schema.xsd` from its Exchange bundle. The current plugin still
+asks `descriptor-gen` for them (`core`, which runtime-tools 0.1.1 no longer has, and `generate`), so
+`build.sh` hands it `scripts/descriptor-gen-shim.sh`, which copies them instead. The shim runs the
+real `descriptor-gen` only for a bundle that ships no sidecars. Drop it once the plugin reads the
+published descriptors itself.
 
 Vendoring the native tools or connector zips would ship stale, platform-locked blobs. The
 versionless build path needs `mule-maven-plugin` 4.11.0 (mule-maven-plugin PR #1107); until it is
@@ -94,14 +102,16 @@ Given a versionless Mule project root (a `pom.xml` with
 1. **Sets up** the toolchain once: makes `mule-maven-plugin` resolvable in `~/.m2`
    (public Nexus for a release, or a local plugin build), then pulls the
    `versionless-runtime-tools` ZIP for THIS host's classifier from Nexus and
-   caches `descriptor-gen` + `mule-ast` under `XDG_CACHE_HOME`.
+   caches `descriptor-gen` + `mule-ast` under `XDG_CACHE_HOME`, plus the
+   sha256-verified `versionless-core-descriptors` zip.
 2. **Builds** the app with `mvn package`. The plugin first runs the switch
    validator at the `validate` phase — resolving the `versionless-validator` jar
    **by GAV from public Nexus** — and **fails the build** if the app cannot switch to a
-   versionless runtime; on a clean app it then drives `descriptor-gen` (each
-   connector's `dsl.json` + `schema.xsd`) and `mule-ast` (the app's flow XML →
-   `META-INF/mule-artifact/artifact.ast`), with each connector's
-   `extension-model.json` resolved **by Maven coordinate from Anypoint Exchange**. Output: a
+   versionless runtime; on a clean app it then stages the descriptors — each
+   connector's `extension-model.json` + `dsl.json` + `schema.xsd` from its bundle,
+   resolved **by Maven coordinate from Anypoint Exchange**, and the Mule Core
+   descriptor from the **core-descriptors zip (public Nexus)** — and runs `mule-ast`
+   (the app's flow XML → `META-INF/mule-artifact/artifact.ast`). Output: a
    `*-mule-application-versionless.jar`.
 3. **Deploys and runs** (linux-amd64, darwin-arm64) the jar on `mule-server` from the
    runtime-tools: the runtime reads only `META-INF/mule-artifact/artifact.ast`
@@ -110,19 +120,21 @@ Given a versionless Mule project root (a `pom.xml` with
    `/<app>/<flow>`.
 
 The three phases correspond to the three scripts (`setup.sh`, `build.sh`,
-`deploy-run.sh`); `resolve-runtime-tools.sh` is the shared Nexus fetcher they call.
+`deploy-run.sh`); `resolve-runtime-tools.sh` and `resolve-core-descriptors.sh` are the Nexus
+fetchers they call, and `descriptor-gen-shim.sh` is what the plugin runs as `descriptor-gen`.
 
 ## What's checked in vs. pulled from Nexus
 
 | Path | What | Checked in? |
 | --- | --- | --- |
-| `scripts/*.sh` | `setup.sh`, `build.sh`, `deploy-run.sh`, `resolve-runtime-tools.sh` | YES — skill logic |
+| `scripts/*.sh` | `setup.sh`, `build.sh`, `deploy-run.sh`, `resolve-runtime-tools.sh`, `resolve-core-descriptors.sh`, `descriptor-gen-shim.sh` | YES — skill logic |
 
 | GAV pulled from Nexus | What | Pulled by |
 | --- | --- | --- |
 | `org.mule.tools.versionless:versionless-runtime-tools` (classifier per platform) | `descriptor-gen` + `mule-ast` (build tools); `mule-server` + runtime connector libs on the linux-amd64 and darwin-arm64 classifiers | `setup.sh` → `resolve-runtime-tools.sh` |
 | `org.mule.tools.versionless:versionless-validator` (public Nexus, newest release by default) | switch-validator fat jar (bakes its own connector `dsl`/`xsd`) | the plugin's `validate-switch` goal, by GAV, at the `validate` phase |
-| `org.mule.versionless.connectors:mule-<name>-connector` (Anypoint Exchange, classifier `connector-versionless`) | per-connector bundle (`extension-model.json` + `release-manifest.json`) | the plugin's `process-sources`, by Maven coordinate |
+| `org.mule.tools.versionless:versionless-core-descriptors` (public Nexus, newest release by default) | built-in descriptors (`mule`, `ee`, runtime-provided modules), supported elements, runtime flags, DataWeave capabilities | `setup.sh` / `build.sh` → `resolve-core-descriptors.sh` |
+| `org.mule.versionless.connectors:mule-<name>-connector` (Anypoint Exchange, classifier `connector-versionless`) | per-connector bundle (`extension-model.json` + `dsl.json` + `schema.xsd`, with a `release-manifest.json`) | the plugin's `process-sources`, by Maven coordinate |
 
 ### Where the plugin comes from
 
@@ -200,10 +212,12 @@ they work from any CWD.
 
 | Script | Purpose |
 | --- | --- |
-| `scripts/setup.sh` | Make the plugin resolvable in `~/.m2` (public Nexus release, or a local build); pull `descriptor-gen` + `mule-ast` from Nexus and cache them; verify they run + the toolchain. Run once per machine. |
+| `scripts/setup.sh` | Make the plugin resolvable in `~/.m2` (public Nexus release, or a local build); pull `descriptor-gen` + `mule-ast` and the core-descriptors zip from Nexus and cache them; verify they run + the toolchain. Run once per machine. |
 | `scripts/build.sh <project-dir>` | `mvn clean package` driving the Nexus-pulled build tools; the plugin resolves the switch validator (newest public release unless pinned) + each connector (Exchange) by GAV. Runs the switch gate, then produces the versionless jar. |
 | `scripts/deploy-run.sh {start\|stop\|deploy <jar> [name]\|run <app>/<flow> [body]\|list\|undeploy <app>}` | (linux-amd64, darwin-arm64) Drive `mule-server`. |
 | `scripts/resolve-runtime-tools.sh` | Shared Nexus fetcher: picks this host's classifier, sha256-verifies, caches the ZIP, unpacks into `--out-dir`. Called by `setup.sh`; not run directly. |
+| `scripts/resolve-core-descriptors.sh` | Fetches `versionless-core-descriptors` (newest, or `CORE_DESCRIPTORS_VERSION`; `CORE_DESCRIPTORS_ZIP` for a local zip) from public Nexus, sha256-verifies, caches and unpacks it; prints the dir. Called by `setup.sh` and `build.sh`. |
+| `scripts/descriptor-gen-shim.sh` | What the plugin runs as `descriptor-gen`: `core` → copy from the core-descriptors zip; `generate` → copy the connector bundle's own `dsl.json` + `schema.xsd` (the real binary only if the bundle ships none). Not run directly. |
 
 ## Workflow
 
@@ -244,7 +258,7 @@ they work from any CWD.
    `POST /apps`. The name defaults to the jar's file stem, sanitized to 1–128
    characters of `A-Za-z0-9._-`. Pass a second argument to choose another name.
    Every request to port 8081 must then carry `x-muleversionless-appname: <name>`.
-   `deploy-run.sh run <name>/<flow>` adds it for you, taking the name from the first path segment (set `MULE_APP_NAME` when it is not, e.g. an APIkit route `api/books`). For any other client, such as `curl`, add it
+   `deploy-run.sh run <name>/<flow>` adds it for you, taking the name from the first path segment (set `MULE_APP_NAME` when it is not — an HTTP listener path such as `x` or an APIkit route `api/books`). For any other client, such as `curl`, add it
    yourself. A missing, repeated, empty or non-ASCII header returns `400`. An
    unknown app returns `404`. The flow never sees the header. This needs a
    `mule-server` built from a ref that includes the header routing (mule-versionless
@@ -286,6 +300,8 @@ Watch the Maven log for the markers — they confirm each stage fired, in order:
   [Troubleshooting](#troubleshooting)).
 - `Fetching connector '…' org.mule.versionless.connectors:…` — each declared
   connector resolved from Anypoint Exchange.
+- `Generating Mule Core descriptor from the runtime binary` — the plugin's wording; with the
+  shim the core descriptor is copied from the core-descriptors zip, not generated.
 - `'versionlessMode' enabled: … generating the AST via the mule-ast binary …`
 - `Generated artifact.ast at …/target/META-INF/mule-artifact/artifact.ast`
 - `Building zip: …-mule-application-versionless.jar`
@@ -403,6 +419,16 @@ the plugin version, the app pom's version differs from the one `setup.sh` printe
 **`build.sh` warns `the switch gate did NOT run`:** the installed plugin build has no
 `validate-switch` goal, so the build packaged without the switchability check. Use a plugin build
 that has it, or run **skill validate-versionless-switch** on the classic app yourself.
+
+**Build fails, `the runtime binary failed for bundle 'mule-core'` / `unknown subcommand "core"`:**
+the plugin was handed the real `descriptor-gen` (0.1.1+ has no `core`). Build through `build.sh`,
+which passes `descriptor-gen-shim.sh`; or the core-descriptors fetch failed — check the
+`core-descriptors:` line, or set `CORE_DESCRIPTORS_ZIP` to a local zip.
+
+**Build fails, `extension-model.json carries the legacy key "parameterModels"`:** the connector bundle
+ships no `dsl.json`/`schema.xsd` (or the shim could not find it in `~/.m2`; set `MAVEN_LOCAL_REPO` if
+your local repository is elsewhere), so the real `descriptor-gen` tried to generate them from an old
+model. Use a bundle version that ships its descriptors.
 
 **Build can't find `descriptor-gen` / `mule-ast`:** the Nexus fetch didn't
 populate the tools cache. Re-run `setup.sh` (it pulls + caches them); confirm it

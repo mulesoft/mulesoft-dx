@@ -12,8 +12,8 @@
 #
 # Env:
 #   VERSIONLESS_NEXUS_URL      Maven repo base (default the public Mule Nexus). NEXUS_SNAPSHOTS_URL is a legacy alias.
-#   VALIDATOR_VERSION          validator GAV version (default the published release).
-#   CAPABILITIES_VERSION       core-descriptors GAV version (default: same as VALIDATOR_VERSION).
+#   VALIDATOR_VERSION          validator GAV version (default: latest release from maven-metadata).
+#   CAPABILITIES_VERSION       core-descriptors GAV version (default: latest release from maven-metadata).
 #   VERSIONLESS_VALIDATOR_JAR  use this local validator jar instead of Nexus.
 #   VERSIONLESS_CAPABILITIES   use this local capabilities dir/zip (passed to --capabilities) instead of Nexus.
 #   VERSIONLESS_SKIP_CAPABILITIES=1  do not pull/pass capabilities; use the jar's embedded data.
@@ -22,8 +22,13 @@ set -euo pipefail
 
 GROUP_PATH="org/mule/tools/versionless"
 BASE="${VERSIONLESS_NEXUS_URL:-${NEXUS_SNAPSHOTS_URL:-https://repository-master.mulesoft.org/nexus/repository/public}}"
-VALIDATOR_VERSION="${VALIDATOR_VERSION:-0.1.1}"
-CAPABILITIES_VERSION="${CAPABILITIES_VERSION:-$VALIDATOR_VERSION}"
+# Versions default to the LATEST RELEASE published to the Nexus — read from each GAV's
+# maven-metadata.xml below (once get() exists), so the skill tracks the newest released
+# core-descriptors/validator instead of a hardcoded pin. An explicit VALIDATOR_VERSION /
+# CAPABILITIES_VERSION still wins; a hardcoded fallback covers an unreachable/private repo.
+VALIDATOR_VERSION="${VALIDATOR_VERSION:-}"
+CAPABILITIES_VERSION="${CAPABILITIES_VERSION:-}"
+FALLBACK_VERSION="0.1.1"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless"
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
@@ -38,6 +43,37 @@ if [[ -n "${NEXUS_USERNAME:-}" ]]; then
   printf 'user = "%s"\n' "${cred//\"/\\\"}" >"$cfg"
 fi
 get() { curl -fsSL --config "$cfg" --netrc-optional --connect-timeout 10 --retry 2 "$@"; }
+
+# latest_release <artifactId> — echo the newest RELEASE version from the GAV's maven-metadata.xml
+# (<release>, falling back to <latest>). Release repos publish this, so it is how the skill pulls
+# the latest released core-descriptors/validator rather than a pinned version. Prints nothing + a
+# non-zero status when the metadata is unreachable, letting the caller fall back.
+latest_release() {
+  local art="$1" meta ver
+  meta="$(mktemp)"
+  if ! get --max-time 30 -o "$meta" "$BASE/$GROUP_PATH/$art/maven-metadata.xml"; then
+    rm -f "$meta"
+    return 1
+  fi
+  ver="$(sed -n 's:.*<release>\(.*\)</release>.*:\1:p' "$meta" | head -1)"
+  if [[ -z "$ver" ]]; then
+    ver="$(sed -n 's:.*<latest>\(.*\)</latest>.*:\1:p' "$meta" | head -1)"
+  fi
+  rm -f "$meta"
+  [[ -n "$ver" ]] && printf '%s\n' "$ver"
+}
+
+# Resolve the version defaults now that get()/latest_release are available. Fall back to the last
+# known release only if maven-metadata is unreachable, so an offline/private run still works.
+if [[ -z "$VALIDATOR_VERSION" ]]; then
+  VALIDATOR_VERSION="$(latest_release versionless-validator || true)"
+  VALIDATOR_VERSION="${VALIDATOR_VERSION:-$FALLBACK_VERSION}"
+fi
+if [[ -z "$CAPABILITIES_VERSION" ]]; then
+  CAPABILITIES_VERSION="$(latest_release versionless-core-descriptors || true)"
+  CAPABILITIES_VERSION="${CAPABILITIES_VERSION:-$VALIDATOR_VERSION}"
+fi
+echo "Resolved versions: validator=$VALIDATOR_VERSION  core-descriptors(capabilities)=$CAPABILITIES_VERSION" >&2
 
 # resolve_asset <artifactId> <ext> <version> — echoes the cached file path, downloading +
 # sha-verifying when absent. A release version maps to a deterministic asset path; a -SNAPSHOT

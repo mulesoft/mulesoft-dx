@@ -13,7 +13,8 @@
 #   start                         start mule-server in the background (control :9090, app :8081)
 #   stop                          stop a mule-server started by `start`
 #   deploy <jar>                  POST /apps {"path": <abs jar>} — registers one route per flow
-#   run <app>/<flow> [body]       POST http://:8081/<app>/<flow> with an optional JSON body
+#   run <app-name> <route-path> [body]  POST http://:8081<route-path> with the required
+#                                 x-muleversionless-appname: <app-name> header + optional JSON body
 #   list                          GET /apps
 #   undeploy <app>                DELETE /apps/<app>
 #
@@ -103,9 +104,19 @@ case "${cmd}" in
     echo
     ;;
   run)
-    route="${1:?usage: run <app>/<flow> [body]}"; body="${2:-{\}}"
-    curl -fsS -XPOST "http://127.0.0.1:${APP_PORT}/${route}" \
-      -H 'content-type: application/json' -d "${body}"
+    # The app port routes by the x-muleversionless-appname header (the deployed app `name`)
+    # PLUS the registered route path — BOTH are required, and a path-only POST 400s. The two
+    # are independent: an explicit <http:listener path="/hello"> registers `/hello` regardless
+    # of the app name, so derive neither from the other — take both from the deploy response.
+    #   usage: run <app-name> <route-path> [body]
+    app="${1:?usage: run <app-name> <route-path> [body]   (both from the deploy response)}"
+    path="${2:?usage: run <app-name> <route-path> [body]   (both from the deploy response)}"
+    body="${3:-{\}}"
+    case "${path}" in /*) ;; *) path="/${path}" ;; esac
+    curl -fsS -XPOST "http://127.0.0.1:${APP_PORT}${path}" \
+      -H 'content-type: application/json' \
+      -H "x-muleversionless-appname: ${app}" \
+      -d "${body}"
     echo
     ;;
   list)
@@ -115,7 +126,7 @@ case "${cmd}" in
     curl -fsS -XDELETE "${CONTROL}/apps/${1:?usage: undeploy <app>}"; echo
     ;;
   *)
-    echo "usage: deploy-run.sh {start|stop|deploy <jar>|run <app>/<flow> [body]|list|undeploy <app>}" >&2
+    echo "usage: deploy-run.sh {start|stop|deploy <jar> [app-name]|run <app-name> <route-path> [body]|list|undeploy <app>}" >&2
     exit 1
     ;;
 esac

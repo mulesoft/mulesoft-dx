@@ -1044,96 +1044,125 @@ export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
     log.push({ file: pomPath, status: 'error', reason: 'pom.xml not found' });
     return;
   }
-  let text = _read(pomPath);
-  const RUNTIME_REF = '${app.runtime}';
+  const text = _read(pomPath);
 
-  // EVERY munit-maven-plugin block, not just the first: an app can declare the
-  // plugin in pluginManagement and in several default-active profiles, and the
-  // active one is the one MUnit uses. Missing it leaves MUnit on the minMuleVersion
-  // floor runtime. (Mirrors editPluginVersion, which rewrites every matching block.)
-  const munitBlocks = _findPluginBlocks(text).filter(
-    (b) => _pluckChild(b.inner, 'artifactId') === 'munit-maven-plugin'
-  );
+  const munitBlocks = _findPluginBlocks(text).filter(_isMunitPlugin);
   if (munitBlocks.length === 0) {
     log.push({ file: pomPath, status: 'no-op', reason: 'munit-maven-plugin block not found' });
     return;
   }
 
-  const entries = []; // per-block log entries, in document order
-  const propsToBump = new Set(); // ${prop} references to follow, deduped across blocks
-  const inserts = []; // blocks that need runtimeVersion added
-  const where = (i) => (munitBlocks.length > 1 ? ` [block ${i + 1} of ${munitBlocks.length}]` : '');
+  const labelFor = (index) => (munitBlocks.length > 1 ? ` [block ${index + 1} of ${munitBlocks.length}]` : '');
+  const entries = [];
+  const referencedProperties = new Set();
+  const blocksToInsertInto = [];
 
-  munitBlocks.forEach((block, i) => {
-    // Already declared. A ${prop} reference is followed and its property bumped to
-    // the target runtime; a literal pin is a deliberate value and left untouched.
-    const rvMatch = block.inner.match(/<runtimeVersion>([^<]*)<\/runtimeVersion>/);
-    if (rvMatch) {
-      const refMatch = rvMatch[1].trim().match(/^\$\{([^}]+)\}$/);
-      if (refMatch) {
-        const propName = refMatch[1];
-        if (!targetRuntime) {
-          entries.push({ file: pomPath, status: 'warn', reason: `runtimeVersion references \${${propName}} but no target runtime supplied — left unchanged${where(i)}` });
+  munitBlocks.forEach((block, index) => {
+    const declared = _classifyRuntimeVersion(_blankOutComments(block.inner));
+    switch (declared.kind) {
+      case 'property-reference':
+        if (targetRuntime) {
+          referencedProperties.add(declared.propertyName);
         } else {
-          propsToBump.add(propName);
+          entries.push({ file: pomPath, status: 'warn', reason: `runtimeVersion references \${${declared.propertyName}} but no target runtime supplied — left unchanged${labelFor(index)}` });
         }
-      } else {
-        // Literal pin — deliberate, never clobber.
-        entries.push({ file: pomPath, status: 'no-op', reason: `runtimeVersion is a literal pin — left untouched${where(i)}` });
-      }
-      return;
+        break;
+      case 'literal-pin':
+        entries.push({ file: pomPath, status: 'no-op', reason: `runtimeVersion is a literal pin — left untouched${labelFor(index)}` });
+        break;
+      case 'unrecognized':
+        entries.push({ file: pomPath, status: 'no-op', reason: `runtimeVersion present (unrecognized shape) — left untouched${labelFor(index)}` });
+        break;
+      case 'absent':
+        blocksToInsertInto.push({ block, index });
+        break;
     }
-    if (/<runtimeVersion>/.test(block.inner)) {
-      // Present but not a simple <runtimeVersion>value</runtimeVersion> shape — leave it.
-      entries.push({ file: pomPath, status: 'no-op', reason: `runtimeVersion present (unrecognized shape) — left untouched${where(i)}` });
-      return;
-    }
-    inserts.push({ block, i });
   });
 
-  // Apply inserts last-to-first so earlier blocks' offsets stay valid.
-  const rtEl = `<runtimeVersion>${RUNTIME_REF}</runtimeVersion>`;
   let newText = text;
-  for (const { block, i } of [...inserts].reverse()) {
-    // Match the block's indentation from its <configuration> (or <version>) tag.
-    const indentMatch = block.inner.match(/\n([ \t]+)<(?:configuration|version)>/);
-    const cfgIndent = indentMatch ? indentMatch[1] : '\t\t\t\t';
-    const childIndent = cfgIndent + (cfgIndent.includes('\t') ? '\t' : '  ');
-
-    let innerNew;
-    if (/<configuration>/.test(block.inner)) {
-      // Insert as the first child of the existing <configuration>.
-      innerNew = block.inner.replace(/<configuration>/, `<configuration>\n${childIndent}${rtEl}`);
-    } else {
-      // No <configuration> — add one just before the plugin block closes.
-      innerNew = block.inner.replace(
-        /([ \t]*)$/,
-        `${cfgIndent}<configuration>\n${childIndent}${rtEl}\n${cfgIndent}</configuration>\n$1`
-      );
-    }
-    newText = newText.slice(0, block.start) + `<plugin>${innerNew}</plugin>` + newText.slice(block.end);
-    entries.push({ file: pomPath, status: 'applied', changes: [`munit-maven-plugin <runtimeVersion>=${RUNTIME_REF} (inserted)${where(i)}`] });
+  const insertEntries = [];
+  for (const { block, index } of blocksToInsertInto.reverse()) {
+    newText = _replacePluginInner(newText, block, _addRuntimeVersion(block.inner));
+    insertEntries.unshift({ file: pomPath, status: 'applied', changes: [`munit-maven-plugin <runtimeVersion>=${RUNTIME_VERSION_REF} (inserted)${labelFor(index)}`] });
   }
+  entries.push(...insertEntries);
 
-  // Property-reference bumps (position-independent, so safe after the inserts).
-  for (const propName of propsToBump) {
-    const ref = replaceElement(newText, propName, targetRuntime);
-    if (ref.changed) {
-      newText = ref.text;
-      entries.push({ file: pomPath, status: 'applied', changes: [`${propName}=${targetRuntime} (runtimeVersion property ref)`] });
-    } else {
-      // No change: don't claim "already X" for a property absent here (it may
-      // live in a parent) — distinguish absent from already-at-target.
-      const declared = new RegExp(`<${_escapeRegExp(propName)}>`).test(newText);
-      const reason = declared
-        ? `runtimeVersion property ${propName} already ${targetRuntime}`
-        : `runtimeVersion references \${${propName}} but that property is not declared in this pom — left unchanged`;
-      entries.push({ file: pomPath, status: 'no-op', reason });
-    }
+  for (const propertyName of referencedProperties) {
+    const bump = _bumpReferencedProperty(newText, propertyName, targetRuntime);
+    newText = bump.text;
+    entries.push({ file: pomPath, ...bump.entry });
   }
 
   if (newText !== text) _write(pomPath, newText);
   log.push(...entries);
+}
+
+const RUNTIME_VERSION_REF = '${app.runtime}';
+
+function _isMunitPlugin(pluginBlock) {
+  return _pluckChild(pluginBlock.inner, 'artifactId') === 'munit-maven-plugin';
+}
+
+function _classifyRuntimeVersion(pluginInner) {
+  const simpleElement = pluginInner.match(/<runtimeVersion>([^<]*)<\/runtimeVersion>/);
+  if (simpleElement) {
+    const reference = simpleElement[1].trim().match(/^\$\{([^}]+)\}$/);
+    return reference ? { kind: 'property-reference', propertyName: reference[1] } : { kind: 'literal-pin' };
+  }
+  return /<runtimeVersion>/.test(pluginInner) ? { kind: 'unrecognized' } : { kind: 'absent' };
+}
+
+function _replacePluginInner(text, pluginBlock, newInner) {
+  return text.slice(0, pluginBlock.start) + `<plugin>${newInner}</plugin>` + text.slice(pluginBlock.end);
+}
+
+function _blankOut(text, pattern) {
+  return text.replace(pattern, (match) => ' '.repeat(match.length));
+}
+
+function _blankOutComments(text) {
+  return _blankOut(text, /<!--[\s\S]*?-->/g);
+}
+
+function _findPluginLevelConfiguration(pluginInner) {
+  const pluginLevelOnly = _blankOut(_blankOutComments(pluginInner), /<executions>[\s\S]*?<\/executions>/g);
+  const selfClosing = pluginLevelOnly.match(/<configuration(?:\s[^>]*?)?\s*\/>/);
+  if (selfClosing) return { start: selfClosing.index, end: selfClosing.index + selfClosing[0].length, selfClosing: true };
+  const opening = pluginLevelOnly.match(/<configuration(?:\s[^>]*)?>/);
+  if (opening) return { start: opening.index, end: opening.index + opening[0].length, selfClosing: false };
+  return null;
+}
+
+function _addRuntimeVersion(pluginInner) {
+  const eol = pluginInner.includes('\r\n') ? '\r\n' : '\n';
+  const indentMatch = pluginInner.match(/\n([ \t]+)<(?:configuration|version)[\s>/]/);
+  const configurationIndent = indentMatch ? indentMatch[1] : '\t\t\t\t';
+  const childIndent = configurationIndent + (configurationIndent.includes('\t') ? '\t' : '  ');
+  const runtimeVersionElement = `<runtimeVersion>${RUNTIME_VERSION_REF}</runtimeVersion>`;
+
+  const configuration = _findPluginLevelConfiguration(pluginInner);
+  if (configuration?.selfClosing) {
+    const expanded = `<configuration>${eol}${childIndent}${runtimeVersionElement}${eol}${configurationIndent}</configuration>`;
+    return pluginInner.slice(0, configuration.start) + expanded + pluginInner.slice(configuration.end);
+  }
+  if (configuration) {
+    return pluginInner.slice(0, configuration.end) + `${eol}${childIndent}${runtimeVersionElement}` + pluginInner.slice(configuration.end);
+  }
+  const trailingIndent = pluginInner.match(/[ \t]*$/)[0];
+  const newConfiguration = `${configurationIndent}<configuration>${eol}${childIndent}${runtimeVersionElement}${eol}${configurationIndent}</configuration>${eol}`;
+  return pluginInner.slice(0, pluginInner.length - trailingIndent.length) + newConfiguration + trailingIndent;
+}
+
+function _bumpReferencedProperty(text, propertyName, targetRuntime) {
+  const bumped = replaceElement(text, propertyName, targetRuntime);
+  if (bumped.changed) {
+    return { text: bumped.text, entry: { status: 'applied', changes: [`${propertyName}=${targetRuntime} (runtimeVersion property ref)`] } };
+  }
+  const isDeclaredInThisPom = new RegExp(`<${_escapeRegExp(propertyName)}>`).test(text);
+  const reason = isDeclaredInThisPom
+    ? `runtimeVersion property ${propertyName} already ${targetRuntime}`
+    : `runtimeVersion references \${${propertyName}} but that property is not declared in this pom — left unchanged`;
+  return { text, entry: { status: 'no-op', reason } };
 }
 
 /**

@@ -86,3 +86,89 @@ test('no munit block: no-op', () => {
   assert.equal(out, pom);
   assert.equal(log[0].status, 'no-op');
 });
+
+const MULTILINE_POM = (pluginInner, eol = '\n') =>
+  [
+    '<project>',
+    '  <properties><app.runtime>4.9.16</app.runtime></properties>',
+    '  <build><plugins>',
+    '    <plugin>',
+    '      <artifactId>munit-maven-plugin</artifactId>',
+    '      <version>3.4.0</version>',
+    ...(pluginInner ? [pluginInner] : []),
+    '    </plugin>',
+    '  </plugins></build>',
+    '</project>',
+    '',
+  ].join(eol);
+
+test('existing <configuration> with attributes: runtimeVersion goes inside it, no second <configuration>', () => {
+  const { out } = run(MULTILINE_POM('      <configuration combine.self="override"><x>1</x></configuration>'));
+  assert.equal(count(out, /<configuration[ >]/g), 1);
+  assert.match(out, /<configuration combine\.self="override">\s*<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/);
+});
+
+test('self-closing <configuration/> is expanded rather than duplicated', () => {
+  const { out } = run(MULTILINE_POM('      <configuration/>'));
+  assert.equal(count(out, /<configuration/g), 1);
+  assert.doesNotMatch(out, /<configuration\/>/);
+  assert.equal(count(out, /<runtimeVersion>/g), 1);
+});
+
+test('plugin-level <configuration> is used even when an execution <configuration> comes first', () => {
+  const { out } = run(
+    MULTILINE_POM(
+      '      <executions><execution><configuration><y>1</y></configuration></execution></executions>\n' +
+        '      <configuration><x>1</x></configuration>'
+    )
+  );
+  const executions = out.match(/<executions>[\s\S]*<\/executions>/)[0];
+  assert.doesNotMatch(executions, /runtimeVersion/);
+  assert.match(out.replace(executions, ''), /<runtimeVersion>/);
+});
+
+test('a commented-out runtimeVersion does not count as a pin', () => {
+  const { out } = run(
+    MULTILINE_POM('      <configuration>\n        <!-- <runtimeVersion>4.9.0</runtimeVersion> -->\n      </configuration>')
+  );
+  assert.equal(count(out.replace(/<!--[\s\S]*?-->/g, ''), /<runtimeVersion>\$\{app\.runtime\}/g), 1);
+});
+
+test('a commented-out munit-maven-plugin block is ignored', () => {
+  const commented = `<!-- ${PLUGIN()} -->`;
+  const pom = POM(`<build><plugins>${commented}</plugins></build>`);
+  const { out, log } = run(pom);
+  assert.equal(out, pom);
+  assert.equal(log[0].status, 'no-op');
+});
+
+test('indentation follows the POM: spaces, and CRLF stays CRLF', () => {
+  const { out } = run(MULTILINE_POM('', '\r\n'));
+  assert.doesNotMatch(out, /[^\r]\n/);
+  assert.match(out, /\r\n      <configuration>\r\n        <runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>\r\n      <\/configuration>\r\n    <\/plugin>/);
+});
+
+test('property reference without a target runtime warns and changes nothing', () => {
+  const pom = POM(
+    `<build><plugins>${PLUGIN('<configuration><runtimeVersion>${munit.runtime}</runtimeVersion></configuration>')}</plugins></build>`,
+    '<munit.runtime>4.9.16</munit.runtime>'
+  );
+  const { out, log } = run(pom, null);
+  assert.equal(out, pom);
+  assert.equal(log[0].status, 'warn');
+});
+
+test('one property referenced from several blocks is bumped and logged once', () => {
+  const block = PLUGIN('<configuration><runtimeVersion>${munit.runtime}</runtimeVersion></configuration>');
+  const pom = POM(`<build><plugins>${block}${block}</plugins></build>`, '<munit.runtime>4.9.16</munit.runtime>');
+  const { out, log } = run(pom);
+  assert.match(out, /<munit\.runtime>4\.9\.22<\/munit\.runtime>/);
+  assert.equal(log.filter((e) => e.status === 'applied').length, 1);
+});
+
+test('insert entries are logged in document order', () => {
+  const pom = POM(`<build><plugins>${PLUGIN()}${PLUGIN()}${PLUGIN()}</plugins></build>`);
+  const { log } = run(pom);
+  const labels = log.filter((e) => e.status === 'applied').map((e) => e.changes[0].match(/\[block (\d) of 3\]/)[1]);
+  assert.deepEqual(labels, ['1', '2', '3']);
+});

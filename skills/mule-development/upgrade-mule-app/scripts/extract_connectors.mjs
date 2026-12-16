@@ -18,9 +18,11 @@
 //
 // Version resolution walks the local POMs only: inline <version>, a ${property}
 // from any local POM's <properties>, or a version-less dependency managed in a
-// local <dependencyManagement> (this POM's or an ancestor's). version stays null
-// ONLY when it lives somewhere we do not read without Maven: a parent not on the
-// filesystem (remote/~/.m2), an imported BOM, or a <profiles> block.
+// local <dependencyManagement> (this POM's or an ancestor's; a managed ${...} also
+// resolves against properties declared in any ancestor of the managing POM).
+// version stays null ONLY when it lives somewhere we do not read without Maven: a
+// parent not on the filesystem (remote/~/.m2), an imported BOM, or a <profiles>
+// block.
 //
 // Usage:
 //   node extract_connectors.mjs [projectDir]
@@ -33,8 +35,9 @@
 //   `resolvedFrom` is "child" | "parent" | "ancestor" (grandparent+). `version` is
 //   null ONLY when it could not be resolved from any local POM (remote-only parent
 //   or imported BOM). `versionManagedIn` is set (to the ancestor POM path) when the
-//   version came from an ancestor's <dependencyManagement> — i.e. where an edit
-//   must happen.
+//   version came from an ancestor's <dependencyManagement> — i.e. the POM that
+//   manages the dependency (a ${...} version it references may be defined in a
+//   still-higher ancestor).
 //
 // `customLibraries[]` holds the app's non-connector, non-test, non-platform
 // dependencies (a shared error-handler jar, a util lib, a direct third-party jar):

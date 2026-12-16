@@ -27,7 +27,7 @@
 //      referenced is dropped from the manifest; a child-pom one is additionally commented
 //      out. The XML prefix is used only to decide usage — it is NOT the value written to the
 //      manifest (that is the Maven artifactId; see step 3).
-//      Runtime-provided modules in MANIFEST_EXCLUDED (e.g. org.mule.modules:mule-apikit-module)
+//      Runtime-provided modules listed in runtime-provided.json (APIkit, validation, json-logger, ...)
 //      are a special case: their child-pom dependency IS commented out, but they are
 //      NOT written to the manifest — the versionless runtime supplies them itself.
 //   3. MERGES the surviving connectors into project-manifest.json next to pom.xml
@@ -149,15 +149,41 @@ const NAME_ALIASES = {
   objectstore: "os",
 };
 
-// groupId:artifactId of mule-plugin dependencies that must be COMMENTED OUT of the
-// child pom like any migrated connector, but must NOT be written into
-// project-manifest.json. These are runtime-provided modules (e.g. APIkit) that the
-// versionless runtime supplies itself — recording them as manifest connectors would
-// make the runtime try to resolve a connector that isn't one. Keyed on the exact
-// groupId:artifactId so a same-named connector from another group is unaffected.
-const MANIFEST_EXCLUDED = new Set([
-  "org.mule.modules:mule-apikit-module",
-]);
+// Runtime-provided modules (APIkit, validation, json-logger, ...): mule-plugin dependencies that
+// must be COMMENTED OUT of the child pom like a migrated connector, but must NOT be written into
+// project-manifest.json — the versionless runtime supplies them itself, so recording them as
+// manifest connectors would make the runtime try to resolve a connector that isn't one.
+//
+// The list is data, not code: runtime-provided.json, which the validator jar embeds and
+// validate.sh extracts to <cache>/mule-versionless/capabilities/runtime/runtime-provided.json
+// (the gate runs first, so the file is current). Each module may carry groupId + artifactId; a
+// module without a groupId matches any group. VERSIONLESS_RUNTIME_PROVIDED overrides the path.
+// If the file cannot be read, the built-in fallback below (APIkit only) is used and a warning is added.
+const FALLBACK_RUNTIME_PROVIDED = [{ groupId: "org.mule.modules", artifactId: "mule-apikit-module" }];
+
+function runtimeProvidedPath() {
+  if (process.env.VERSIONLESS_RUNTIME_PROVIDED) return process.env.VERSIONLESS_RUNTIME_PROVIDED;
+  const cacheRoot = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
+  return join(cacheRoot, "mule-versionless", "capabilities", "runtime", "runtime-provided.json");
+}
+
+// Returns { modules: [{groupId?, artifactId}], source, warning? }. Only modules with an artifactId can
+// be matched to a pom dependency (core namespaces such as mule/ee/tls have none).
+function loadRuntimeProvided() {
+  const path = runtimeProvidedPath();
+  try {
+    const json = JSON.parse(readFileSync(path, "utf8"));
+    const modules = (json.modules || []).filter((m) => m && m.artifactId)
+      .map((m) => ({ groupId: m.groupId || null, artifactId: m.artifactId }));
+    if (modules.length === 0) throw new Error("no modules with an artifactId");
+    return { modules, source: path };
+  } catch (e) {
+    return {
+      modules: FALLBACK_RUNTIME_PROVIDED, source: "built-in fallback",
+      warning: `could not read runtime-provided modules from ${path} (${e.message}); using the built-in list (APIkit only). Other runtime-provided modules (validation, json-logger, ...) would be written to the manifest.`,
+    };
+  }
+}
 
 function log(msg) { process.stdout.write(msg + "\n"); }
 
@@ -625,13 +651,16 @@ function main() {
     else report.warnings.push(`${d.groupId}:${d.artifactId} is a connector used in code but declared in a parent POM (${d.resolvedFrom}); added to the manifest, but the dependency is left in place — comment it out in the parent manually if desired.`);
   };
 
+  const runtimeProvided = loadRuntimeProvided();
+  if (runtimeProvided.warning) report.warnings.push(runtimeProvided.warning);
+  report.runtimeProvidedSource = runtimeProvided.source;
   for (const d of byGa.values()) {
     if (d.scope === "test") {
       report.skipped.push({ groupId: d.groupId, artifactId: d.artifactId, reason: "test-scoped mule-plugin (e.g. MUnit tooling)" });
       continue;
     }
     const ga = `${d.groupId}:${d.artifactId}`;
-    if (MANIFEST_EXCLUDED.has(ga)) {
+    if (runtimeProvided.modules.some((m) => m.artifactId === d.artifactId && (!m.groupId || m.groupId === d.groupId))) {
       // Runtime-provided module (e.g. APIkit): comment its dependency out of the child
       // pom like a migrated connector, but keep it OUT of the manifest — the versionless
       // runtime provides it, so recording it as a manifest connector would be wrong.

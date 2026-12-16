@@ -12,16 +12,17 @@
 # Subcommands:
 #   start                         start mule-server in the background (control :9090, app :8081)
 #   stop                          stop a mule-server started by `start`
-#   deploy <jar>                  POST /apps {"path": <abs jar>} — registers one route per flow
-#   run <app>/<flow> [body]       POST http://:8081/<app>/<flow> with an optional JSON body
+#   deploy <jar> [name]           POST /apps {"name","path"} — registers one route per flow. name defaults
+#                                 to the jar's file stem, sanitized to A-Za-z0-9._- (max 128)
+#   run <app>/<flow> [body]       POST http://:8081/<app>/<flow> with an optional JSON body and the
+#                                 x-muleversionless-appname: <app> header
 #   list                          GET /apps
 #   undeploy <app>                DELETE /apps/<app>
 #
 # Env: MULE_CONTROL_PORT (9090), MULE_APP_PORT (8081) are honored by both this script and the server.
 #      MULE_CONNECTOR_DIR — where the runtime dlopens connector libraries from. If unset, this
-#      script points the server at the skill's bundled bin/<os>-<arch>/connectors/ so a versionless
-#      app that declares connectors (e.g. http) deploys offline. The runtime's own default is
-#      /opt/mule/connectors, which the skill does not populate — hence this override.
+#      script uses the connectors/ dir next to the mule-server it found in the tools cache. The
+#      runtime's own default is /opt/mule/connectors, which the skill does not populate.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -82,14 +83,17 @@ case "${cmd}" in
     fi
     ;;
   deploy)
-    jar="$(cd "$(dirname "${1:?usage: deploy <jar>}")" && pwd)/$(basename "${1}")"
+    jar="$(cd "$(dirname "${1:?usage: deploy <jar> [name]}")" && pwd)/$(basename "${1}")"
+    name="${2:-$(basename "${jar}" .jar | tr -c 'A-Za-z0-9._\n-' '_' | cut -c1-128)}"
+    case "${name}" in *[!A-Za-z0-9._-]*|"") echo "ERROR: app name must be 1-128 chars of A-Za-z0-9._-" >&2; exit 2 ;; esac
     curl -fsS -XPOST "${CONTROL}/apps" -H 'content-type: application/json' \
-      -d "{\"path\":\"${jar}\"}"
+      -d "{\"name\":\"${name}\",\"path\":\"${jar}\"}"
     echo
     ;;
   run)
     route="${1:?usage: run <app>/<flow> [body]}"; body="${2:-{\}}"
     curl -fsS -XPOST "http://127.0.0.1:${APP_PORT}/${route}" \
+      -H "x-muleversionless-appname: ${route%%/*}" \
       -H 'content-type: application/json' -d "${body}"
     echo
     ;;
@@ -100,7 +104,7 @@ case "${cmd}" in
     curl -fsS -XDELETE "${CONTROL}/apps/${1:?usage: undeploy <app>}"; echo
     ;;
   *)
-    echo "usage: deploy-run.sh {start|stop|deploy <jar>|run <app>/<flow> [body]|list|undeploy <app>}" >&2
+    echo "usage: deploy-run.sh {start|stop|deploy <jar> [name]|run <app>/<flow> [body]|list|undeploy <app>}" >&2
     exit 1
     ;;
 esac

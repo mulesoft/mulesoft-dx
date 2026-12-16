@@ -67,13 +67,13 @@ fi
 #  $NEXUS_SNAPSHOTS_URL/org/mule/tools/versionless/versionless-runtime-tools/ to find the current one).
 # RUNTIME_TOOLS_VERSION may also be a -SNAPSHOT, which skips the public lookup.
 RUNTIME_TOOLS_VERSION="${RUNTIME_TOOLS_VERSION:-}"
-RUNTIME_TOOLS_INTERNAL_VERSION="${RUNTIME_TOOLS_INTERNAL_VERSION:-0.0.9-pvt-tzeree-internal-nexus-multiplatform-136cf0-SNAPSHOT}"
+RUNTIME_TOOLS_INTERNAL_VERSION="${RUNTIME_TOOLS_INTERNAL_VERSION:-}"   # no default: name one only for an internal (VPN) fallback
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
 RESOLVE="${SKILL_DIR}/scripts/resolve-runtime-tools.sh"
 
 [ -x "${RESOLVE}" ] || { echo "ERROR: ${RESOLVE} missing or not executable." >&2; exit 1; }
 
-echo "==> Resolving versionless-runtime-tools (public Nexus first; internal ${RUNTIME_TOOLS_INTERNAL_VERSION} as fallback)"
+echo "==> Resolving versionless-runtime-tools (public Nexus first${RUNTIME_TOOLS_INTERNAL_VERSION:+; internal ${RUNTIME_TOOLS_INTERNAL_VERSION} as fallback})"
 if [ -z "${RUNTIME_TOOLS_ZIP:-}" ] && [ -z "${NEXUS_USERNAME:-}" ] && [ ! -f "${HOME}/.netrc" ]; then
   echo "NOTE: NEXUS_USERNAME is unset and no ~/.netrc. That is fine if public Nexus has the tools;" >&2
   echo "      otherwise the internal fallback will 401 (export NEXUS_USERNAME/NEXUS_PASSWORD on the VPN," >&2
@@ -82,7 +82,7 @@ fi
 # resolve-runtime-tools.sh picks this host's classifier and unpacks into --out-dir, verifying
 # sha256 and caching the ZIP. It honors RUNTIME_TOOLS_ZIP (local override) and NEXUS_* creds.
 "${RESOLVE}" ${RUNTIME_TOOLS_VERSION:+--version "${RUNTIME_TOOLS_VERSION}"} \
-  --internal-version "${RUNTIME_TOOLS_INTERNAL_VERSION}" --out-dir "${TOOLS_CACHE}"
+  ${RUNTIME_TOOLS_INTERNAL_VERSION:+--internal-version "${RUNTIME_TOOLS_INTERNAL_VERSION}"} --out-dir "${TOOLS_CACHE}"
 
 # Locate the two build-time binaries anywhere in the unpacked tree and make them executable
 # (a ZIP does not always preserve the exec bit).

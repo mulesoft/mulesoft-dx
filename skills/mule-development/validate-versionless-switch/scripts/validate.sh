@@ -119,6 +119,25 @@ else
   jar="$(fetch_jar)" || exit 1
 fi
 
+# Publish the runtime-provided module list (APIkit, validation, json-logger, ...) from the jar to
+#   <cache>/capabilities/runtime/runtime-provided.json
+# so the switch can drop those dependencies from pom.xml without writing them to project-manifest.json.
+# Best effort: a failure here never blocks validation (the switch then warns and uses a built-in fallback).
+extract_runtime_provided() {
+  local dst="$cache/capabilities/runtime" tmp
+  mkdir -p "$dst" 2>/dev/null || return 0
+  tmp="$dst/runtime-provided.json.$$"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -p "$jar" capabilities/runtime/runtime-provided.json >"$tmp" 2>/dev/null || true
+  else
+    ( cd "$dst" && "$(dirname "$java_bin")/jar" xf "$jar" capabilities/runtime/runtime-provided.json 2>/dev/null \
+        && mv -f capabilities/runtime/runtime-provided.json "$tmp" && rm -rf capabilities ) 2>/dev/null || true
+  fi
+  if [[ -s "$tmp" ]]; then mv -f "$tmp" "$dst/runtime-provided.json"; else rm -f "$tmp"; fi
+  return 0
+}
+extract_runtime_provided
+
 # Default report location: for a project dir, write under <project>/target/ (git-ignored, and skipped by the
 # staged switch) so a read-only pre-check does not leave an untracked file in the source tree. For a jar the
 # validator's own default (next to the jar) is kept. An explicit --out always wins.

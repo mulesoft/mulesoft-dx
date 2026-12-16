@@ -20,7 +20,7 @@
 #                  <packaging>mule-application-versionless</packaging>). Defaults to CWD.
 #
 # Env overrides:
-#   VERSIONLESS_VALIDATOR_VERSION  validator release to gate with (default 0.1.0).
+#   VERSIONLESS_VALIDATOR_VERSION  validator release to gate with (default: newest release; 0.1.0 if unreachable).
 #   VERSIONLESS_VALIDATOR_REPO     validator repo base URL (default public MuleSoft releases).
 #   CONNECTOR_REPOSITORY_URL / CONNECTOR_REPOSITORY_IDS / CONNECTOR_VERSION_STRATEGY
 #                        connector source. Default: the plugin's Anypoint Exchange repository.
@@ -49,8 +49,16 @@ if [ -z "${DGEN}" ] || [ -z "${MAST}" ]; then
   exit 1
 fi
 
-VALIDATOR_VERSION="${VERSIONLESS_VALIDATOR_VERSION:-0.1.0}"
 VALIDATOR_REPO="${VERSIONLESS_VALIDATOR_REPO:-https://repository.mulesoft.org/nexus/content/repositories/releases}"
+# Same default as the validate-versionless-switch skill: the newest release on the repo, so the build gate
+# and the standalone check agree. Falls back to 0.1.0 when the metadata is unreachable.
+VALIDATOR_VERSION="${VERSIONLESS_VALIDATOR_VERSION:-}"
+if [ -z "${VALIDATOR_VERSION}" ]; then
+  VALIDATOR_VERSION="$(curl -fsSL --connect-timeout 10 --max-time 30 \
+    "${VALIDATOR_REPO}/org/mule/tools/versionless/versionless-validator/maven-metadata.xml" 2>/dev/null \
+    | sed -n 's:.*<release>\(.*\)</release>.*:\1:p' | head -1 || true)"
+  [ -n "${VALIDATOR_VERSION}" ] || { VALIDATOR_VERSION=0.1.0; echo "WARNING: could not read the latest validator release; using ${VALIDATOR_VERSION}." >&2; }
+fi
 
 SETTINGS_ARG=()
 SETTINGS_TMP=""

@@ -110,8 +110,11 @@ passes it:
    that is declared but **not** referenced is dropped from the manifest; if it is in the
    **child** pom it is also commented out there (recorded in `declaredButUnused[]`), while a
    parent-pom one is left in place (parent POMs are never edited). Test-scoped mule-plugins
-   (MUnit tooling) are skipped. **Runtime-provided modules** — currently
-   `org.mule.modules:mule-apikit-module` (APIkit) — are a special case: their
+   (MUnit tooling) are skipped. **Runtime-provided modules** — APIkit,
+   validation, json-logger and the others listed in the validator's `runtime-provided.json`
+   (extracted by `validate.sh` to `~/.cache/mule-versionless/capabilities/runtime/runtime-provided.json`;
+   override the path with `VERSIONLESS_RUNTIME_PROVIDED`; a module with no `groupId` there matches any
+   group) — are a special case: their
    `<dependency>` is commented out of the child pom like a migrated connector, but they
    are deliberately **not** written to the manifest, because the versionless runtime
    supplies them itself. A `mule-domain` *classifier* on a block is also a belt-and-braces
@@ -341,7 +344,7 @@ Read the JSON report:
 - **`declaredButUnused[]`** — **confirmed** connectors (packaging `mule-extension`) whose namespace is not used in `src/main/mule`; dropped from the manifest. Child-pom ones are commented out of the pom; parent-pom ones are left in place (parent POMs are not edited).
 - **`appOrDomainDependencies[]`** — deps that are a Mule **application/domain packaged as a `mule-plugin`** (packaging `mule-application`/`mule-domain`); **not** connectors — left in place in the pom and never written to the manifest.
 - **`unclassified[]`** — mule-plugin deps whose packaging could not be read (their `.pom` is not in the local Maven repo) **and** whose namespace is not used; left in place, not manifested, reported for manual classification. Resolve dependencies (`mvn dependency:resolve`) and re-run for authoritative classification.
-- **`manifestExcluded[]`** — runtime-provided modules (e.g. `mule-apikit-module`) that are commented out of the pom but intentionally **not** written to the manifest.
+- **`manifestExcluded[]`** — runtime-provided modules (e.g. `mule-apikit-module`, `mule-validation-module`, `json-logger`; `runtimeProvidedSource` names the list used) that are commented out of the pom but intentionally **not** written to the manifest.
 - **`skipped[]`** — test-scoped mule-plugins that are intentionally excluded.
 - **`xmlPrefixes[]`** — the connector namespaces actually used in the app's Mule XML (the "used in code" set).
 - **`pomEdits[]`** — the dependency blocks that will be commented out in the pom.
@@ -472,7 +475,7 @@ and re-run if you want the version resolved for the report.
 **A connector is missing from the manifest:** first confirm it is declared with
 `<classifier>mule-plugin</classifier>` and is not `<scope>test</scope>` (test-scoped
 plugins are intentionally skipped). Check `manifestExcluded[]` — runtime-provided
-modules such as `mule-apikit-module` are commented out of the pom but intentionally kept
+modules such as `mule-apikit-module`, `mule-validation-module` or `json-logger` are commented out of the pom but intentionally kept
 out of the manifest (the runtime supplies them), so this is expected. Check
 `appOrDomainDependencies[]` — if it is a Mule app/domain packaged as a `mule-plugin`
 (`<packaging>mule-application</packaging>`/`mule-domain`, consumed via `<import>`/`<flow-ref>`),

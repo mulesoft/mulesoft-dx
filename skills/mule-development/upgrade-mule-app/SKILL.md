@@ -5,7 +5,7 @@ license: Apache-2.0
 compatibility: Requires Anypoint CLI v4 with the `@salesforce/anypoint-cli-dx-mule-plugin` DX plugin (>= 1.3.2), Java 8+, Mule Runtime
 metadata:
   author: mule-dx-tooling
-  version: "1.0.2"
+  version: "1.0.3"
   cli: anypoint-cli-v4
   theme: professional
 allowed-tools: Bash Read Write Edit AskUserQuestion

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **`upgrade-mule-app`** — `editMunitRuntimeVersion` now sets `<runtimeVersion>` in every `munit-maven-plugin` block, not just the first. An app that declares the plugin in `pluginManagement` and in several default-active profiles (e.g. `DeploymentToExchange` and `DeploymentToCloudHubOrLocal`) previously got the edit in the first block only, so MUnit booted the `minMuleVersion` floor runtime (4.9.0 instead of 4.9.22) and failed with `EnumConstantNotPresentException: JAVA_25` or ran 0 tests. Each edited block is reported in the log; literal pins and `${prop}` references behave as before.
 - **`upgrade-mule-app`** — a 401 during the Step 3c baseline build is no longer always reported as an expired Anypoint session (W-24908152). Step 3c now classifies the failure with `classify_mvn_failure.mjs` first, so a 401 from another repository (e.g. a MuleSoft Enterprise repository) is reported as that repository rejecting the build, not as an Anypoint CLI session that re-authenticating can fix. The classifier also reads unprefixed stack-trace lines (`Caused by: …`), so failures raised by a plugin's embedded process are no longer missed.
 
 ## [1.9.10]

@@ -1,0 +1,88 @@
+// Run: node --test skills/mule-development/upgrade-mule-app/lib/munit-runtime-version.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { editMunitRuntimeVersion } from './pom-edit.mjs';
+
+const PLUGIN = (inner = '') =>
+  `<plugin><groupId>com.mulesoft.munit.tools</groupId><artifactId>munit-maven-plugin</artifactId><version>3.4.0</version>${inner}</plugin>`;
+const POM = (body, props = '<app.runtime>4.9.16</app.runtime>') =>
+  `<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId><version>1.0.0</version>` +
+  `<properties>${props}</properties>${body}</project>`;
+const RV = '<runtimeVersion>${app.runtime}</runtimeVersion>';
+
+function run(pomText, target = '4.9.22') {
+  const dir = mkdtempSync(join(tmpdir(), 'munit-rv-'));
+  try {
+    const pom = join(dir, 'pom.xml');
+    writeFileSync(pom, pomText);
+    const log = [];
+    editMunitRuntimeVersion(pom, target, log);
+    return { out: readFileSync(pom, 'utf8'), log };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const count = (s, re) => (s.match(re) || []).length;
+
+test('inserts runtimeVersion into every munit block: pluginManagement + two profiles', () => {
+  const profile = (id) =>
+    `<profile><id>${id}</id><activation><activeByDefault>true</activeByDefault></activation>` +
+    `<build><plugins>${PLUGIN()}</plugins></build></profile>`;
+  const pom = POM(
+    `<build><pluginManagement><plugins>${PLUGIN()}</plugins></pluginManagement></build>` +
+      `<profiles>${profile('DeploymentToExchange')}${profile('DeploymentToCloudHubOrLocal')}</profiles>`
+  );
+  const { out, log } = run(pom);
+  assert.equal(count(out, /<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/g), 3);
+  // every munit block individually carries it (not three in one block)
+  for (const m of out.matchAll(/<plugin>[\s\S]*?<\/plugin>/g)) assert.match(m[0], /<runtimeVersion>/);
+  assert.equal(count(out, /<configuration>/g), 3);
+  // one log entry per block
+  assert.equal(log.filter((e) => e.status === 'applied').length, 3);
+});
+
+test('adds to existing <configuration> in some blocks and creates it in others', () => {
+  const pom = POM(
+    `<build><plugins>${PLUGIN('<configuration><foo>1</foo></configuration>')}${PLUGIN()}</plugins></build>`
+  );
+  const { out } = run(pom);
+  assert.equal(count(out, /<runtimeVersion>/g), 2);
+  assert.equal(count(out, /<configuration>/g), 2);
+  assert.match(out, /<foo>1<\/foo>/);
+});
+
+test('property-reference behavior unchanged: bumps the referenced property once', () => {
+  const pom = POM(
+    `<build><plugins>${PLUGIN('<configuration><runtimeVersion>${munit.runtime}</runtimeVersion></configuration>')}</plugins></build>`,
+    '<munit.runtime>4.9.16</munit.runtime>'
+  );
+  const { out } = run(pom);
+  assert.match(out, /<munit\.runtime>4\.9\.22<\/munit\.runtime>/);
+  assert.equal(count(out, /<runtimeVersion>/g), 1);
+});
+
+test('literal pin behavior unchanged: left untouched', () => {
+  const lit = '<configuration><runtimeVersion>4.9.0</runtimeVersion></configuration>';
+  const pom = POM(`<build><plugins>${PLUGIN(lit)}</plugins></build>`);
+  const { out, log } = run(pom);
+  assert.equal(out, pom);
+  assert.ok(log.some((e) => /literal pin/.test(e.reason)));
+});
+
+test('mixed blocks: literal pin is kept, the other block still gets the reference', () => {
+  const lit = '<configuration><runtimeVersion>4.9.0</runtimeVersion></configuration>';
+  const pom = POM(`<build><plugins>${PLUGIN(lit)}${PLUGIN()}</plugins></build>`);
+  const { out } = run(pom);
+  assert.match(out, /<runtimeVersion>4\.9\.0<\/runtimeVersion>/);
+  assert.equal(count(out, /<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/g), 1);
+});
+
+test('no munit block: no-op', () => {
+  const pom = POM('<build><plugins></plugins></build>');
+  const { out, log } = run(pom);
+  assert.equal(out, pom);
+  assert.equal(log[0].status, 'no-op');
+});

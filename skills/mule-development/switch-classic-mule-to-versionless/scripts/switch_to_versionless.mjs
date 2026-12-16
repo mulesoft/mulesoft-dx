@@ -158,8 +158,17 @@ const NAME_ALIASES = {
 // validate.sh extracts to <cache>/mule-versionless/capabilities/runtime/runtime-provided.json
 // (the gate runs first, so the file is current). Each module may carry groupId + artifactId; a
 // module without a groupId matches any group. VERSIONLESS_RUNTIME_PROVIDED overrides the path.
-// If the file cannot be read, the built-in fallback below (APIkit only) is used and a warning is added.
-const FALLBACK_RUNTIME_PROVIDED = [{ groupId: "org.mule.modules", artifactId: "mule-apikit-module" }];
+// If the file cannot be read, the built-in fallback below is used and a warning is added. It mirrors
+// runtime-provided.json from validator 0.1.1 (modules with an artifactId; groupId null = any group).
+const FALLBACK_RUNTIME_PROVIDED = [
+  { groupId: "org.mule.modules", artifactId: "mule-apikit-module" },
+  { groupId: "com.mulesoft.modules", artifactId: "mule-secure-configuration-property-module" },
+  { groupId: "org.mule.modules", artifactId: "mule-validation-module" },
+  { groupId: "org.mule.consulting", artifactId: "mule4-cps-connector" },
+  { groupId: null, artifactId: "json-logger" },
+  { groupId: null, artifactId: "message-logger-connector" },
+  { groupId: "org.mule.consulting.logging", artifactId: "minimal-logging" },
+];
 
 function runtimeProvidedPath() {
   if (process.env.VERSIONLESS_RUNTIME_PROVIDED) return process.env.VERSIONLESS_RUNTIME_PROVIDED;
@@ -180,7 +189,7 @@ function loadRuntimeProvided() {
   } catch (e) {
     return {
       modules: FALLBACK_RUNTIME_PROVIDED, source: "built-in fallback",
-      warning: `could not read runtime-provided modules from ${path} (${e.message}); using the built-in list (APIkit only). Other runtime-provided modules (validation, json-logger, ...) would be written to the manifest.`,
+      warning: `could not read runtime-provided modules from ${path} (${e.message}); using the built-in list (as of validator 0.1.1). Run the validate skill to refresh the file; a module the runtime added since then would be written to the manifest.`,
     };
   }
 }

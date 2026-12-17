@@ -1048,6 +1048,38 @@ export function editMunitVersion(pomPath, version, log) {
 }
 
 /**
+ * Declare each of `names` in the pom's own `<properties>` as `value`, when the pom
+ * does not already declare it. Used when a version `${prop}` is declared in a shared
+ * ANCESTOR pom: the child's declaration wins (Maven nearest-wins, resolved against the
+ * effective model), so the version can be switched without editing the shared ancestor
+ * (the same child-override Step 14 relies on for `<app.runtime>`). A name the pom
+ * already declares is left alone — its own writer owns it.
+ *
+ * @param {string} pomPath
+ * @param {string[]} names Property names to declare.
+ * @param {string} value
+ * @param {Array<object>} log Mutated with a status entry per name.
+ */
+export function insertPropertyOverrides(pomPath, names, value, log) {
+  if (!existsSync(pomPath)) {
+    log.push({ file: pomPath, status: 'error', reason: 'pom.xml not found' });
+    return;
+  }
+  let text = _read(pomPath);
+  const original = text;
+  for (const name of names) {
+    const r = insertProperty(text, name, value);
+    if (r.inserted) {
+      text = r.text;
+      log.push({ file: pomPath, status: 'inserted', property: name, to: value });
+    } else {
+      log.push({ file: pomPath, status: 'no-op', property: name, reason: 'already declared in this pom' });
+    }
+  }
+  if (text !== original) _write(pomPath, text);
+}
+
+/**
  * Pin the munit-maven-plugin's embedded test runtime to the target runtime.
  *
  * Why required: MUnit picks its runtime from <runtimeVersion>, else falls back

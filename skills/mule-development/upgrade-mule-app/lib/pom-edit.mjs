@@ -1206,10 +1206,11 @@ function _addRuntimeVersion(pluginInner) {
   const isSingleLine = !pluginInner.includes('\n');
   const configuration = _findPluginLevelConfiguration(pluginInner);
   if (configuration?.selfClosing) {
+    const openingTag = pluginInner.slice(configuration.start, configuration.end).replace(/\s*\/>$/, '>');
     if (isSingleLine) {
-      return pluginInner.slice(0, configuration.start) + `<configuration>${runtimeVersionElement}</configuration>` + pluginInner.slice(configuration.end);
+      return pluginInner.slice(0, configuration.start) + `${openingTag}${runtimeVersionElement}</configuration>` + pluginInner.slice(configuration.end);
     }
-    const expanded = `<configuration>${eol}${childIndent}${runtimeVersionElement}${eol}${configurationIndent}</configuration>`;
+    const expanded = `${openingTag}${eol}${childIndent}${runtimeVersionElement}${eol}${configurationIndent}</configuration>`;
     return pluginInner.slice(0, configuration.start) + expanded + pluginInner.slice(configuration.end);
   }
   if (configuration) {

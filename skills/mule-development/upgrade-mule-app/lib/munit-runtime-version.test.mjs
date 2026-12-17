@@ -109,6 +109,13 @@ test('existing <configuration> with attributes: runtimeVersion goes inside it, n
   assert.match(out, /<configuration combine\.self="override">\s*<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/);
 });
 
+test('self-closing <configuration/> with attributes keeps them when expanded', () => {
+  const multiLine = run(MULTILINE_POM('      <configuration combine.self="override"/>')).out;
+  assert.match(multiLine, /<configuration combine\.self="override">\s*<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>\s*<\/configuration>/);
+  const singleLine = run(POM(`<build><plugins>${PLUGIN('<configuration combine.self="override" />')}</plugins></build>`)).out;
+  assert.ok(singleLine.includes(`<configuration combine.self="override">${RV}</configuration>`));
+});
+
 test('self-closing <configuration/> is expanded rather than duplicated', () => {
   const { out } = run(MULTILINE_POM('      <configuration/>'));
   assert.equal(count(out, /<configuration/g), 1);

@@ -11,6 +11,8 @@ function _write(p, content) { writeFileSync(p, content); }
 // ---------- POM element replace / insert ----------
 
 function _escapeRegExp(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+/** Escape text for use as XML element content. */
+function _xmlEscape(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
 /**
  * Byte ranges of every `<!-- ... -->` comment in the document. Used to keep the
@@ -32,6 +34,31 @@ function _inComment(index, ranges) {
     if (index >= s && index < e) return true;
   }
   return false;
+}
+
+/**
+ * Locate the real top-level `<parent>…</parent>` block: the first `<parent>` that
+ * is not inside a comment, closed by the first `</parent>` after it that is not
+ * inside a comment. A team that switches parents often leaves the old block
+ * commented out above the live one — that copy must never be read or edited.
+ * @param {string} text
+ * @returns {{start:number, end:number, raw:string, inner:string}|null} `[start, end)`
+ *   spans the whole block; `inner` is the text between the tags. Null when absent.
+ */
+function _findParentBlock(text) {
+  const comments = _commentRanges(text);
+  const open = [...text.matchAll(/<parent>/g)].find((m) => !_inComment(m.index, comments));
+  if (!open) return null;
+  const innerStart = open.index + '<parent>'.length;
+  const close = [...text.matchAll(/<\/parent>/g)].find((m) => m.index >= innerStart && !_inComment(m.index, comments));
+  if (!close) return null;
+  const end = close.index + '</parent>'.length;
+  return { start: open.index, end, raw: text.slice(open.index, end), inner: text.slice(innerStart, close.index) };
+}
+
+/** `text` with every comment blanked to spaces (same length, so indices still line up). */
+function _maskComments(text) {
+  return text.replace(/<!--[\s\S]*?-->/g, (c) => ' '.repeat(c.length));
 }
 
 /**
@@ -813,7 +840,7 @@ export function editPomDependency(pomPath, gav, log) {
     log.push({ file: pomPath, status: 'no-op', from: oldVersion, to: newVersion });
     return;
   }
-  const innerNew = matched.inner.replace(/<version>[^<]*<\/version>/, `<version>${newVersion}</version>`);
+  const innerNew = matched.inner.replace(/<version>[^<]*<\/version>/, () => `<version>${newVersion}</version>`);
   const newFull = `<dependency>${innerNew}</dependency>`;
   const newText = text.slice(0, matched.start) + newFull + text.slice(matched.end);
   _write(pomPath, newText);
@@ -870,7 +897,7 @@ function _setPluginVersionInText(text, target) {
       results.push({ status: 'no-op', from: vText, to: newVersion });
       continue;
     }
-    const innerNew = b.inner.replace(/<version>[^<]*<\/version>/, `<version>${newVersion}</version>`);
+    const innerNew = b.inner.replace(/<version>[^<]*<\/version>/, () => `<version>${newVersion}</version>`);
     text = text.slice(0, b.start) + `<plugin>${innerNew}</plugin>` + text.slice(b.end);
     changed = true;
     results.push({ status: 'ok', from: vText, to: newVersion });
@@ -914,7 +941,7 @@ function _setDependencyVersionInText(text, target) {
       results.push({ status: 'no-op', from: vText, to: newVersion });
       continue;
     }
-    const innerNew = b.inner.replace(/<version>[^<]*<\/version>/, `<version>${newVersion}</version>`);
+    const innerNew = b.inner.replace(/<version>[^<]*<\/version>/, () => `<version>${newVersion}</version>`);
     text = text.slice(0, b.start) + `<dependency>${innerNew}</dependency>` + text.slice(b.end);
     changed = true;
     results.push({ status: 'ok', from: vText, to: newVersion });
@@ -1485,7 +1512,7 @@ export function bumpDependencyVersionSites(pomPath, gav, log) {
       results.push({ status: 'no-op', region, from: vText, to: newVersion });
       continue;
     }
-    const innerNew = b.inner.replace(/<version>[^<]*<\/version>/, `<version>${newVersion}</version>`);
+    const innerNew = b.inner.replace(/<version>[^<]*<\/version>/, () => `<version>${newVersion}</version>`);
     inlineEdits.push({ start: b.start, end: b.end, innerNew });
     results.push({ status: 'ok', region, from: vText, to: newVersion });
   }
@@ -1533,18 +1560,20 @@ export function bumpOwnVersion(pomPath, newVersion, log) {
 
   // Anchor the search window: after </parent> if present, else after
   // <modelVersion>. End it at the first section that can carry nested <version>s.
-  const parentClose = text.indexOf('</parent>');
-  const afterParent = parentClose >= 0 ? parentClose + '</parent>'.length : 0;
-  const modelVer = text.match(/<modelVersion>[^<]*<\/modelVersion>/);
+  // Search a comment-masked copy (same indices) so commented-out markup never anchors or matches.
+  const live = _maskComments(text);
+  const parent = _findParentBlock(text);
+  const afterParent = parent ? parent.end : 0;
+  const modelVer = live.match(/<modelVersion>[^<]*<\/modelVersion>/);
   const afterModel = modelVer ? modelVer.index + modelVer[0].length : 0;
   const windowStart = Math.max(afterParent, afterModel);
 
   const sectionRe = /<(dependencies|dependencyManagement|build|properties|profiles|modules)\b/;
-  const rest = text.slice(windowStart);
+  const rest = live.slice(windowStart);
   const secMatch = rest.match(sectionRe);
   const windowEnd = secMatch ? windowStart + secMatch.index : text.length;
 
-  const window = text.slice(windowStart, windowEnd);
+  const window = live.slice(windowStart, windowEnd);
   const verRe = /<version>([^<]*)<\/version>/;
   const vm = window.match(verRe);
   if (!vm) {
@@ -1581,12 +1610,12 @@ export function repointParentVersion(pomPath, newVersion, log, expect = {}) {
     return { changed: false, from: null };
   }
   let text = _read(pomPath);
-  const parentMatch = text.match(/<parent>([\s\S]*?)<\/parent>/);
-  if (!parentMatch) {
+  const block = _findParentBlock(text);
+  if (!block) {
     log.push({ file: pomPath, status: 'not-found', reason: 'no <parent> block' });
     return { changed: false, from: null };
   }
-  const inner = parentMatch[1];
+  const inner = block.inner;
   if (expect.artifactId && _pluckChild(inner, 'artifactId') !== expect.artifactId) {
     log.push({ file: pomPath, status: 'skip', reason: `<parent> artifactId ${_pluckChild(inner, 'artifactId')} != expected ${expect.artifactId}` });
     return { changed: false, from: null };
@@ -1605,11 +1634,156 @@ export function repointParentVersion(pomPath, newVersion, log, expect = {}) {
     log.push({ file: pomPath, status: 'no-op', parentVersion: { from: oldVersion, to: newVersion } });
     return { changed: false, from: oldVersion };
   }
-  const innerNew = inner.replace(/<version>[^<]*<\/version>/, `<version>${newVersion}</version>`);
-  const start = parentMatch.index;
-  const end = start + parentMatch[0].length;
-  text = text.slice(0, start) + `<parent>${innerNew}</parent>` + text.slice(end);
+  const innerNew = inner.replace(/<version>[^<]*<\/version>/, () => `<version>${newVersion}</version>`);
+  text = text.slice(0, block.start) + `<parent>${innerNew}</parent>` + text.slice(block.end);
   _write(pomPath, text);
   log.push({ file: pomPath, status: 'ok', parentVersion: { from: oldVersion, to: newVersion } });
   return { changed: true, from: oldVersion };
+}
+
+/**
+ * Declare an explicit project-level `<version>` in a POM that has none (it
+ * inherits its version from `<parent>`), placed on the line after the project's
+ * own `<artifactId>` with that line's indentation. Used when a POM is copied for a
+ * parent-POM fork: the copy must carry its own `-fork` version, not the inherited
+ * one. A no-op (status `skip`) when the POM already declares a project `<version>`
+ * — use `bumpOwnVersion` for that case.
+ * @param {string} pomPath
+ * @param {string} newVersion
+ * @param {Array<object>} log
+ * @returns {boolean} true when a `<version>` was inserted.
+ */
+export function insertOwnVersion(pomPath, newVersion, log) {
+  if (!existsSync(pomPath)) {
+    log.push({ file: pomPath, status: 'error', reason: 'pom.xml not found' });
+    return false;
+  }
+  let text = _read(pomPath);
+  // Search a comment-masked copy (same indices) so commented-out markup never anchors or matches.
+  const live = _maskComments(text);
+  const parent = _findParentBlock(text);
+  const from = parent ? parent.end : 0;
+  const sectionRe = /<(dependencies|dependencyManagement|build|properties|profiles|modules)\b/;
+  const secMatch = live.slice(from).match(sectionRe);
+  const windowEnd = secMatch ? from + secMatch.index : text.length;
+  if (/<version>[^<]*<\/version>/.test(live.slice(from, windowEnd))) {
+    log.push({ file: pomPath, status: 'skip', reason: 'POM already declares a project-level <version>' });
+    return false;
+  }
+  const art = live.slice(from, windowEnd).match(/([ \t]*)<artifactId>[^<]*<\/artifactId>/);
+  if (!art) {
+    log.push({ file: pomPath, status: 'not-found', reason: 'no project-level <artifactId> to anchor the <version>' });
+    return false;
+  }
+  const at = from + art.index + art[0].length;
+  text = text.slice(0, at) + `\n${art[1]}<version>${newVersion}</version>` + text.slice(at);
+  _write(pomPath, text);
+  log.push({ file: pomPath, status: 'ok', ownVersion: { from: null, to: newVersion } });
+  return true;
+}
+
+/**
+ * Set (or insert, after the `<parent>`'s `<version>`) the `<relativePath>` inside a
+ * POM's `<parent>` block — a copied POM lives in a different directory, so the path
+ * to the POM above it must be recomputed. Leaves every other `<parent>` field alone.
+ * @param {string} pomPath
+ * @param {string} relativePath
+ * @param {Array<object>} log
+ * @returns {{changed:boolean, from:string|null}} `from` is null when it could not be written.
+ */
+export function setParentRelativePath(pomPath, relativePath, log) {
+  if (!existsSync(pomPath)) {
+    log.push({ file: pomPath, status: 'error', reason: 'pom.xml not found' });
+    return { changed: false, from: null };
+  }
+  let text = _read(pomPath);
+  const block = _findParentBlock(text);
+  if (!block) {
+    log.push({ file: pomPath, status: 'not-found', reason: 'no <parent> block' });
+    return { changed: false, from: null };
+  }
+  const inner = block.inner;
+  const rp = inner.match(/<relativePath\s*>([^<]*)<\/relativePath>|<relativePath\s*\/>/);
+  let innerNew;
+  let from = '';
+  const escaped = _xmlEscape(relativePath);
+  if (rp) {
+    from = (rp[1] ?? '').trim();
+    if (rp[1] !== undefined && from === escaped) {
+      log.push({ file: pomPath, status: 'no-op', parentRelativePath: { from, to: relativePath } });
+      return { changed: false, from };
+    }
+    // Function replacer: `$&`, `$1`, … in the path must not be interpreted.
+    innerNew = inner.replace(rp[0], () => `<relativePath>${escaped}</relativePath>`);
+  } else {
+    const ver = inner.match(/([ \t]*)<version>[^<]*<\/version>/);
+    if (!ver) {
+      log.push({ file: pomPath, status: 'not-found', reason: '<parent> has no <version> to anchor the <relativePath>' });
+      return { changed: false, from: null };
+    }
+    const at = ver.index + ver[0].length;
+    innerNew = inner.slice(0, at) + `\n${ver[1]}<relativePath>${escaped}</relativePath>` + inner.slice(at);
+  }
+  text = text.slice(0, block.start) + `<parent>${innerNew}</parent>` + text.slice(block.end);
+  _write(pomPath, text);
+  log.push({ file: pomPath, status: 'ok', parentRelativePath: { from, to: relativePath } });
+  return { changed: true, from };
+}
+
+/**
+ * Remove every `<modules>…</modules>` block (project level and inside profiles) —
+ * a forked parent copy is not an aggregator; its modules would point at
+ * directories that do not exist next to the copy. Commented-out blocks are left
+ * alone. Takes the preceding blank-space with the block so no empty line is left.
+ * @param {string} pomPath
+ * @param {Array<object>} log
+ * @returns {boolean} true when at least one block was removed.
+ */
+export function removeModules(pomPath, log) {
+  if (!existsSync(pomPath)) {
+    log.push({ file: pomPath, status: 'error', reason: 'pom.xml not found' });
+    return false;
+  }
+  let text = _read(pomPath);
+  const comments = _commentRanges(text);
+  const hits = [...text.matchAll(/[ \t]*<modules>[\s\S]*?<\/modules>[ \t]*\r?\n?/g)].filter((m) => !_inComment(m.index, comments));
+  if (hits.length === 0) {
+    log.push({ file: pomPath, status: 'no-op', reason: 'no <modules> block' });
+    return false;
+  }
+  for (const m of hits.reverse()) text = text.slice(0, m.index) + text.slice(m.index + m[0].length);
+  _write(pomPath, text);
+  log.push({ file: pomPath, status: 'ok', removed: 'modules', blocks: hits.length });
+  return true;
+}
+
+/**
+ * Put the `<parent>…</parent>` block of `backupPomPath` back into `pomPath` —
+ * the rollback of a parent repoint. Only the `<parent>` block is replaced, so every
+ * other edit made to `pomPath` since the backup (runtime, connector pins) stays.
+ * @param {string} pomPath
+ * @param {string} backupPomPath
+ * @param {Array<object>} log
+ * @returns {boolean} true when the live block was rewritten.
+ */
+export function restoreParentBlock(pomPath, backupPomPath, log) {
+  if (!existsSync(pomPath) || !existsSync(backupPomPath)) {
+    log.push({ file: pomPath, status: 'error', reason: 'pom.xml or its backup not found' });
+    return false;
+  }
+  let text = _read(pomPath);
+  const live = _findParentBlock(text);
+  const saved = _findParentBlock(_read(backupPomPath));
+  if (!live || !saved) {
+    log.push({ file: pomPath, status: 'not-found', reason: 'no <parent> block in the POM or its backup' });
+    return false;
+  }
+  if (live.raw === saved.raw) {
+    log.push({ file: pomPath, status: 'no-op', reason: '<parent> already matches the backup' });
+    return false;
+  }
+  text = text.slice(0, live.start) + saved.raw + text.slice(live.end);
+  _write(pomPath, text);
+  log.push({ file: pomPath, status: 'ok', restored: '<parent>' });
+  return true;
 }

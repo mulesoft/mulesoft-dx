@@ -204,18 +204,55 @@ function managedVersionIn(project, groupId, artifactId, props) {
   return null;
 }
 
+// Merge the <properties> of every local ancestor of `pomPath` (parent,
+// grandparent, ...), farthest first so a nearer ancestor wins. Excludes `pomPath`'s
+// own properties. Used to resolve a managed ${...} whose property is declared ABOVE
+// the POM that manages the dependency (e.g. a root POM defines <http.version>, the
+// middle parent manages the dependency as ${http.version}).
+function ancestorProps(project, pomPath) {
+  const stack = [];
+  const seen = new Set([pomPath]);
+  let curProject = project;
+  let curPath = pomPath;
+  while (true) {
+    const nextPath = findParentPomPath(curProject, curPath);
+    if (!nextPath || seen.has(nextPath)) break;
+    seen.add(nextPath);
+    let nextProject;
+    try {
+      nextProject = readPomProject(nextPath);
+    } catch {
+      break;
+    }
+    stack.push(extractProperties(nextProject));
+    curProject = nextProject;
+    curPath = nextPath;
+  }
+  const merged = {};
+  for (let i = stack.length - 1; i >= 0; i--) Object.assign(merged, stack[i]);
+  return merged;
+}
+
 // Resolve a version-less <dependency>'s version from a local <dependencyManagement>
 // — the project's own, or a parent/grandparent's up the chain. This is what Maven
 // does building the effective model, restricted to POMs on the local filesystem
 // (no ~/.m2 or remote fetch). At each level a managed ${...} is resolved against
-// that level's properties, with descendant props (passed down via `props`) winning.
-// Returns { version, definedIn } (the POM to edit) or null if no local POM manages it.
+// that level's properties, with descendant props (passed down via `props`) winning;
+// a property that is not defined at or below the managing POM falls back to that
+// POM's own ancestors' properties (nearest wins), so a version property declared in
+// a grandparent still resolves when the dependency is managed in the parent.
+// Returns { version, definedIn } (the POM that manages the dependency — NOT
+// necessarily the POM that defines a ${...} property it references) or null if no
+// local POM manages it.
 export function findManagedVersion(project, pomPath, groupId, artifactId, props = {}, seen = new Set()) {
   if (seen.has(pomPath)) return null; // parent-chain cycle guard
   seen.add(pomPath);
 
   // This POM's own dependencyManagement first (a child can manage its own deps).
-  const here = managedVersionIn(project, groupId, artifactId, props);
+  // Retry with the ancestors' properties only when the descendant-merged table
+  // could not fully resolve the version (descendant props must keep winning).
+  const here = managedVersionIn(project, groupId, artifactId, props)
+    || managedVersionIn(project, groupId, artifactId, { ...ancestorProps(project, pomPath), ...props });
   if (here) return { version: here, definedIn: pomPath };
 
   const parentPomPath = findParentPomPath(project, pomPath);

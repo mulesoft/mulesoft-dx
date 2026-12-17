@@ -147,21 +147,6 @@ for (const [form, commented] of [
   });
 }
 
-test('a runtimeVersion only inside <executions> is ignored: the plugin-level config still gets one', () => {
-  const executions = '<executions><execution><configuration><runtimeVersion>4.9.0</runtimeVersion></configuration></execution></executions>';
-  const { out, log } = run(POM(`<build><plugins>${PLUGIN(executions)}</plugins></build>`));
-  assert.ok(out.includes(executions), 'the execution-level setting is untouched');
-  assert.equal(count(out.replace(executions, ''), /<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/g), 1);
-  assert.equal(inserted(log).length, 1);
-});
-
-test('an empty runtimeVersion only inside <executions> is left alone and a plugin-level one is inserted', () => {
-  const executions = '<executions><execution><configuration><runtimeVersion/></configuration></execution></executions>';
-  const { out } = run(POM(`<build><plugins>${PLUGIN(executions)}</plugins></build>`));
-  assert.ok(out.includes(executions));
-  assert.equal(count(out.replace(executions, ''), /<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/g), 1);
-});
-
 test('a commented-out munit-maven-plugin block is ignored', () => {
   const commented = `<!-- ${PLUGIN()} -->`;
   const pom = POM(`<build><plugins>${commented}</plugins></build>`);

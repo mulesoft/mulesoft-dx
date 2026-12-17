@@ -480,6 +480,12 @@ export function looksLikeAuthFailure(mvnOutput) {
 // fallback below: a stack trace that merely mentions `status code: 401` with no
 // repository (an app under test logging a downstream 401, say) says nothing
 // about whose credential failed.
+//
+// Not every unprefixed or `[ERROR]` failure is about credentials. One build-tool
+// incompatibility is common enough on the baseline build (Step 3c) to name, so the skill
+// does not stop with a generic "baseline failed" on it: MUnit 2.x on the required Maven
+// 3.9.x (see MUNIT_MAVEN_INCOMPAT_* below). It is checked AFTER every auth check, so a
+// credential failure that shows up alongside it still wins.
 const STATUS_RE = /status code:?\s*(401|403)|Return code is:?\s*(401|403)|\b(401|403)\s+(?:Unauthorized|Forbidden)\b/i;
 // `Could not transfer artifact g:a:t:v from/to <id> (<url>): status code: 401 ...`
 const TRANSFER_RE = /Could not transfer (?:artifact|metadata) (\S+) from\/to (\S+) \((https?:\/\/[^)\s]+)\)/i;
@@ -500,6 +506,20 @@ const STACK_LINE_RE = /^(?:Caused by:|[\w$]+(?:\.[\w$]+)+(?:Exception|Error):)/;
 // the same plugin, so that would open the gate for unrelated failures.
 const TERMINAL_EMBEDDED_RE = /Cannot start embedded container|Could not find embedded container bom artifact/;
 
+// MUnit 2.x on Maven 3.9: munit-maven-plugin:2.x:test boots its application structure with an
+// embedded Aether service built against Maven 3.8; Maven 3.9 replaced Aether with Maven Resolver,
+// so creating it dies with `java.lang.NullPointerException: modelCacheFactory cannot be null`
+// (verified on 2.3.9 and 2.3.18, the last 2.x; 3.x is unaffected). Maven prints that exception
+// as a column-0 stack-trace line after a `[WARNING] There was an error while creating an Aether
+// service` line, and then fails the build with
+// `[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.3.9:test ... Fail to
+// create application structure: NullPointerException`. BOTH must be present: the NPE alone can come
+// from another plugin (the 3.x mule-maven-plugin builds the same Aether service) where swapping
+// MUnit would not help, and the goal line alone is an ordinary MUnit 2.x test failure. The NPE text
+// is not accepted on an `[INFO]`/`[DEBUG]` line (build chatter, not a failure).
+const MUNIT_MAVEN_INCOMPAT_NPE_RE = /modelCacheFactory cannot be null/;
+const MUNIT_MAVEN_INCOMPAT_GOAL_RE = /^\[ERROR\].*Failed to execute goal com\.mulesoft\.munit\.tools:munit-maven-plugin:(2\.[\w.-]*):/;
+
 function hostAndPath(url) {
   try {
     const u = new URL(url);
@@ -519,15 +539,20 @@ function repoKind(repoId, url) {
 }
 
 /**
- * Classify a FAILED mvn run's output by whose credential was rejected.
+ * Classify a FAILED mvn run's output by whose credential was rejected, or as the
+ * MUnit-2.x-on-Maven-3.9 toolchain incompatibility.
  *
  * @param {string} mvnOutput combined stdout+stderr from a failed mvn run.
- * @returns {{kind: 'mulesoft-ee-auth'|'exchange-auth'|'other-repo-auth'|'none',
+ * @returns {{kind: 'mulesoft-ee-auth'|'exchange-auth'|'other-repo-auth'|'munit-maven-incompat'|'none',
  *   repoId: string|null, url: string|null, artifact: string|null, hint: string|null}}
  *   `mulesoft-ee-auth` / `other-repo-auth` mean the USER must add credentials for
  *   that repo id to ~/.m2/settings.xml — not a code defect, no retry should be
- *   spent. `exchange-auth` means the Anypoint CLI session expired. `none` means
- *   "not an auth failure; classify as a code/test defect".
+ *   spent. `exchange-auth` means the Anypoint CLI session expired.
+ *   `munit-maven-incompat` means munit-maven-plugin 2.x crashed on Maven 3.9.x
+ *   (`NullPointerException: modelCacheFactory cannot be null`) — a toolchain
+ *   incompatibility, not an app defect and not a credential problem; the remedy is
+ *   MUnit 3.x (or a packaging-only baseline). `none` means "not one of these;
+ *   classify as a code/test defect".
  */
 export function classifyMavenFailure(mvnOutput) {
   const text = String(mvnOutput || '');
@@ -553,7 +578,22 @@ export function classifyMavenFailure(mvnOutput) {
   if (errorLines.some((l) => AUTH_FAILURE_RE.test(l))) {
     return { kind: 'exchange-auth', repoId: null, url: null, artifact: null, hint: authHint('exchange-auth') };
   }
+  // Last: after every auth check above.
+  const munitGoal = lines.map((l) => MUNIT_MAVEN_INCOMPAT_GOAL_RE.exec(l)).find(Boolean);
+  if (munitGoal && lines.some((l) => !/^\[(?:INFO|DEBUG)\]/.test(l) && MUNIT_MAVEN_INCOMPAT_NPE_RE.test(l))) {
+    return { kind: 'munit-maven-incompat', repoId: null, url: null, artifact: null, hint: munitIncompatHint(munitGoal[1]) };
+  }
   return { kind: 'none', repoId: null, url: null, artifact: null, hint: null };
+}
+
+function munitIncompatHint(munitVersion) {
+  return (
+    `munit-maven-plugin ${munitVersion} (MUnit 2.x) cannot run on Maven 3.9.x: it fails with ` +
+    `"NullPointerException: modelCacheFactory cannot be null" while creating its Aether service. ` +
+    `This is not a defect in the app and not an expired session, and no code edit fixes it. ` +
+    `MUnit 3.x runs on Maven 3.9.x: run the baseline's tests on the latest MUnit (Step 3c swap, ` +
+    `not persisted), or build the baseline packaging-only with -DskipTests.`
+  );
 }
 
 function authHint(kind, repoId, url) {

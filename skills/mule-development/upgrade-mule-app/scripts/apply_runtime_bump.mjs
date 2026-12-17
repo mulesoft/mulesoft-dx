@@ -23,9 +23,9 @@ import { readJson, isFile } from '../lib/fsx.mjs';
 import {
   editPomRuntime,
   editMuleArtifact,
-  editMunitVersion,
   editMunitRuntimeVersion,
 } from '../lib/pom-edit.mjs';
+import { applyMunitVersion } from '../lib/munit-swap.mjs';
 
 const projectDir = argv[2] || '.';
 
@@ -63,7 +63,7 @@ if (!targetMmp) {
 }
 
 // Latest MUnit resolved live in Step 11a and written back by the agent. Optional:
-// when absent, editMunitVersion leaves the MUnit version sites untouched (and warns).
+// when absent, the MUnit version sites are left untouched (and it warns).
 // Step 11a records `munit: {to: null, skipped: true}` for an app with no MUnit
 // (scripts/detect_munit.mjs) — nothing to bump, so no warning.
 const targetMunit = targets?.munit?.to || null;
@@ -76,7 +76,11 @@ if (!targetMunit && !targets?.munit?.skipped) {
 
 const log = [];
 editPomRuntime(path.join(projectDir, 'pom.xml'), targetMule, targetJava, targetMmp, log);
-editMunitVersion(path.join(projectDir, 'pom.xml'), targetMunit, log);
+// MUnit versions — also a `${property}` that only a parent pom declares: it is declared in
+// the app pom (nearest wins) so the shared parent is never written, exactly as the Step 3c
+// baseline swap does. Without it the baseline would pass on MUnit 3.x and Step 17 would
+// then run the parent's old MUnit 2.x.
+applyMunitVersion(projectDir, targetMunit, log);
 // Pin MUnit's embedded test runtime to <app.runtime> so it doesn't fall back to
 // the x.y.0 minMuleVersion floor (which would boot an older runtime and fail
 // JAVA_25-annotated connectors). Runs regardless of whether a MUnit version was

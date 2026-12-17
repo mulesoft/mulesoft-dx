@@ -1101,7 +1101,7 @@ export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
 
   // Sort each MUnit block by its <runtimeVersion>: log and skip it, queue its property for a bump, or queue it for an insert.
   munitBlocks.forEach((block, index) => {
-    const declared = _classifyRuntimeVersion(_blankOutComments(block.inner));
+    const declared = _classifyRuntimeVersion(_pluginLevelView(block.inner));
     switch (declared.kind) {
       case RUNTIME_VERSION_KIND.PROPERTY_REFERENCE:
         if (targetRuntime) {
@@ -1184,8 +1184,14 @@ function _configurationRange(match, selfClosing) {
   return { start: match.index, end: match.index + match[0].length, selfClosing };
 }
 
+// The plugin body with comments and <executions> blanked out (same length, so indexes line up with the original):
+// MUnit reads only the plugin-level configuration, so classifying and inserting must both look at this view.
+function _pluginLevelView(pluginInner) {
+  return _blankOut(_blankOutComments(pluginInner), /<executions>[\s\S]*?<\/executions>/g);
+}
+
 function _findPluginLevelConfiguration(pluginInner) {
-  const pluginLevelOnly = _blankOut(_blankOutComments(pluginInner), /<executions>[\s\S]*?<\/executions>/g);
+  const pluginLevelOnly = _pluginLevelView(pluginInner);
   const selfClosing = pluginLevelOnly.match(/<configuration(?:\s[^>]*?)?\s*\/>/);
   if (selfClosing) return _configurationRange(selfClosing, true);
   const opening = pluginLevelOnly.match(/<configuration(?:\s[^>]*)?>/);
@@ -1200,7 +1206,8 @@ function _addRuntimeVersion(pluginInner) {
   const childIndent = configurationIndent + (configurationIndent.includes('\t') ? '\t' : '  ');
   const runtimeVersionElement = `<runtimeVersion>${RUNTIME_VERSION_REF}</runtimeVersion>`;
 
-  if (EMPTY_RUNTIME_VERSION.test(pluginInner)) return pluginInner.replace(EMPTY_RUNTIME_VERSION, runtimeVersionElement);
+  const empty = _pluginLevelView(pluginInner).match(EMPTY_RUNTIME_VERSION);
+  if (empty) return pluginInner.slice(0, empty.index) + runtimeVersionElement + pluginInner.slice(empty.index + empty[0].length);
 
   const isSingleLine = !pluginInner.includes('\n');
   const configuration = _findPluginLevelConfiguration(pluginInner);

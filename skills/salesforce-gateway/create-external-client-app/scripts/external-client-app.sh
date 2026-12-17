@@ -8,7 +8,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/metadata.sh"
 USAGE="Usage: external-client-app.sh [--check|--validate|--apply] -o <org> -u <service-user> -e <admin-email>
        [--app-name ..] [--app-label ..] [--permset-name ..] [--scopes ..] [--callback-url ..] [--api-version ..] [--keep-dir <dir>]
-The permission set and service user must exist before --validate/--apply (run permset.sh first)."
+The permission set and integration user must exist before --validate/--apply (run permset.sh first)."
 parse_flags "$@"
 require TF_ORG TF_SERVICE_USER TF_ADMIN_EMAIL TF_APP_NAME TF_PERMSET_NAME TF_API_VERSION TF_CALLBACK_URL
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# permset.sh — permission set (API Enabled) assigned to the service user.
+# permset.sh — permission set (API Enabled) assigned to the integration user.
 #   --check    (default) permset exists, ApiEnabled, assigned to -u
 #   --validate check-only deploy of the generated metadata (no changes)
 #   --apply    deploy + assign, then re-check

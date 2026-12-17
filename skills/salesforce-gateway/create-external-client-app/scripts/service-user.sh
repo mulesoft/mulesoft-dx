@@ -43,7 +43,7 @@ check_and_exit() {
   exit "$EX_OK"
 }
 
-log_step "Service user $TF_SERVICE_USER ($MODE)"
+log_step "Integration user $TF_SERVICE_USER ($MODE)"
 case $MODE in
   check) check_and_exit ;;
   validate | apply)

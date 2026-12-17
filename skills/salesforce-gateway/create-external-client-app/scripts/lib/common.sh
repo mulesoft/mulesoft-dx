@@ -117,7 +117,7 @@ validate_key() {
   local k=$1 v=${!1}
   case $k in
     TF_ORG) [[ -n $v ]] || { echo "org is required (-o)"; return 1; } ;;
-    TF_SERVICE_USER) [[ $v =~ $_EMAIL_RE ]] || { echo "service user must look like user@domain (-u): '$v'"; return 1; } ;;
+    TF_SERVICE_USER) [[ $v =~ $_EMAIL_RE ]] || { echo "integration user must look like user@domain (-u): '$v'"; return 1; } ;;
     TF_ADMIN_EMAIL) [[ $v =~ $_EMAIL_RE ]] || { echo "admin email invalid (-e): '$v'"; return 1; } ;;
     TF_APP_NAME | TF_PERMSET_NAME)
       [[ $v =~ $_API_NAME_RE && $v != *__* && $v != *_ ]] ||

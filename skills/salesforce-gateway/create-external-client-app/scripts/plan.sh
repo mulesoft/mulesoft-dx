@@ -24,9 +24,9 @@ fi
 cat <<TEXT
 Configuration:
   org                         : $TF_ORG
-  service user                : $TF_SERVICE_USER   (NEW run-as user attached to the External Client Application)
-  admin / contact             : $TF_ADMIN_EMAIL   (External Client Application contact owner; also the service user's email)
-  service user name           : $TF_USER_FIRST_NAME $TF_USER_LAST_NAME (alias: $TF_USER_ALIAS)
+  integration user            : $TF_SERVICE_USER   (NEW run-as user attached to the External Client Application)
+  admin / contact             : $TF_ADMIN_EMAIL   (External Client Application contact owner; also the integration user's email)
+  integration user name       : $TF_USER_FIRST_NAME $TF_USER_LAST_NAME (alias: $TF_USER_ALIAS)
   profile                     : $TF_PROFILE_NAME
   External Client Application : $TF_APP_NAME ($TF_APP_LABEL)
   permission set              : $TF_PERMSET_NAME ($TF_PERMSET_LABEL)
@@ -37,10 +37,10 @@ Configuration:
   credentials file            : $TF_ENV_FILE  (SALESFORCE_GATEWAY_CLIENT_ID, SALESFORCE_GATEWAY_TOKEN_ENDPOINT, SALESFORCE_GATEWAY_CLIENT_SECRET; chmod 600)
 
 Plan (each step is checked before and after; nothing changes until you approve):
-  1. Create the service user
+  1. Create the integration user
      Creates $TF_SERVICE_USER with profile '$TF_PROFILE_NAME'. Reused if it already exists.
 
-  2. Grant API access to the service user
+  2. Grant API access to the integration user
      Deploys permission set '$TF_PERMSET_NAME' (API Enabled) and assigns it to $TF_SERVICE_USER.
 
   3. $secret_title

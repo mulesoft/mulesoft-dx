@@ -2,7 +2,7 @@
 name: create-external-client-app
 description: >-
   Set up the Salesforce Gateway LLM External Client Application in a Salesforce org —
-  service user, permission set, External Client Application + OAuth policies,
+  integration user, permission set, External Client Application + OAuth policies,
   credential retrieval, client_credentials smoke test — step by step with a
   check before and after each change. TRIGGER when: the user asks to
   create/set up/provision/verify the Salesforce Gateway LLM External Client
@@ -30,7 +30,7 @@ The setup is split into small step scripts in `scripts/`. **You** orchestrate th
 - "Configure Salesforce for the LLM Gateway"
 - "Verify the Salesforce Gateway client_credentials flow works"
 
-**Trigger keywords:** create · set up · provision · verify · External Client Application · Salesforce Gateway · LLM Gateway · client_credentials · service user.
+**Trigger keywords:** create · set up · provision · verify · External Client Application · Salesforce Gateway · LLM Gateway · client_credentials · integration user.
 
 **Do NOT use this skill when:** the user wants to apply existing Salesforce Gateway credentials to a MuleSoft LLM Proxy — use skill bind-external-client-app.
 
@@ -57,7 +57,7 @@ One script per step; each prints one JSON object on stdout. `-h` shows flags.
 | `scripts/sf-org-list.sh` | `sf org list --json` with secrets stripped | stdout |
 | `scripts/login.sh` | Browser login to a new org | stdout |
 | `scripts/plan.sh` | Validates inputs, prints Configuration + Plan text | stdout (text) |
-| `scripts/service-user.sh` | Run-as service user | stdout |
+| `scripts/service-user.sh` | Run-as integration user | stdout |
 | `scripts/permset.sh` | Permission set (ApiEnabled) + assignment | stdout |
 | `scripts/secret-rest.sh` | Org setting "Allow REST API access to consumer secrets" | stdout |
 | `scripts/external-client-app.sh` | External Client Application + OAuth policies | stdout |
@@ -80,7 +80,7 @@ The user wants every run to feel the same. Between tool calls, write short plain
 - **Every progress message**: say what just happened in 1–2 sentences, then what comes next (`Next I'll …` / `Next is …` / `Last step is …`). Don't narrate commands, and don't dump raw JSON.
 - **Summarize; don't tabulate intermediate results.** Prereqs, orgs and pre-flight each get one sentence (examples in steps 1 and 3). The only tables are the plan text (step 2) and the final report (step 7).
 - **Questions**: use the host's interactive question tool when available; otherwise ask in chat. Each question must make sense on its own (the user may see only the dialog), so put the context and state inside the question text. Never infer consent from a suggested or preselected answer.
-- **Status lines**: `<Step> ✔ <result> <Id>`, e.g. `Service user ✔ created 005…`. Use `⚠️` for the secret-REST step, e.g. `⚠️ Secret REST: already enabled, skipped.`
+- **Status lines**: `<Step> ✔ <result> <Id>`, e.g. `Integration user ✔ created 005…`. Use `⚠️` for the secret-REST step, e.g. `⚠️ Secret REST: already enabled, skipped.`
 - **Mistakes**: if a command fails because of how you called it, say so in one line (`The flags didn't … so I'll rerun with …`) and rerun it. Don't apologize at length.
 
 ### Contract (all step scripts)
@@ -90,15 +90,15 @@ The user wants every run to feel the same. Between tool calls, write short plain
 - Exit: 0 ok · 1 not in desired state (`missing`/`drift`/`disabled`) · 2 bad input · 3 prerequisite/org · 4 deploy failed · 5 credentials · 6 smoke test rejected.
 
 ### Step 1: Collect inputs (in the conversation; don't guess)
-First run `<S>/prereqs.sh 2>&1` (local tools; stop and report `failures` if it fails) and `<S>/list-orgs.sh 2>&1`, chained in **one** Bash call. If `list-orgs.sh` reports `auth_unavailable`, the Salesforce CLI could not access macOS Keychain from the sandbox. Retry that read-only step with approved access outside the sandbox; do not treat it as an empty org list or ask the user to log in again. Then summarize in one sentence and say what's next, e.g. `Prereqs are good, and I found three connected orgs (gus, tf-org, tf-org-2). Next I'll set up the service user as the run-as user for the External Client Application, using the admin's email for it.` Don't print an org table. The dialog shows the details.
+First run `<S>/prereqs.sh 2>&1` (local tools; stop and report `failures` if it fails) and `<S>/list-orgs.sh 2>&1`, chained in **one** Bash call. If `list-orgs.sh` reports `auth_unavailable`, the Salesforce CLI could not access macOS Keychain from the sandbox. Retry that read-only step with approved access outside the sandbox; do not treat it as an empty org list or ask the user to log in again. Then summarize in one sentence and say what's next, e.g. `Prereqs are good, and I found three connected orgs (gus, tf-org, tf-org-2). Next I'll set up the integration user as the run-as user for the External Client Application, using the admin's email for it.` Don't print an org table. The dialog shows the details.
 
 Then ask **all four inputs together** if the question tool supports four questions. If it supports fewer, ask in consecutive batches in this order. Use single-select questions. Ask every run — even if the user named some values: put the named value first as "(Recommended)" so they can confirm it. A preselected option does not count as a response.
 
 | # | header | question | options (2–4; free text always via "Other") |
 |---|---|---|---|
 | 1 | `Org` | "Which Salesforce org should the Salesforce Gateway LLM External Client Application be created in?" | up to 3 orgs (prefer connected; label = alias, description = username + URL) + **"Log in to a new org"** (description: "give its My Domain URL and an alias next") |
-| 2 | `Service user` | "Service user (-u): a NEW user created as the External Client Application's run-as user — client_credentials tokens act as this user. Must be a unique username in user@domain form." | up to 3 suggestions `salesforce-gateway-svc.<alias>@<domain of that org's username>` for the orgs listed in Q1 (description: "for org <alias>") + mention typing one via Other |
-| 3 | `Admin email` | "Admin email (-e): the External Client Application's contact owner; also used as the new service user's email." | distinct emails/usernames of the listed orgs' logged-in users (description: "logged-in user of <alias>"), max 4 |
+| 2 | `Integration user` | "Integration user (-u): a NEW user created as the External Client Application's run-as user — client_credentials tokens act as this user. Must be a unique username in user@domain form." | up to 3 suggestions `salesforce-gateway-svc.<alias>@<domain of that org's username>` for the orgs listed in Q1 (description: "for org <alias>") + mention typing one via Other |
+| 3 | `Admin email` | "Admin email (-e): the External Client Application's contact owner; also used as the new integration user's email." | distinct emails/usernames of the listed orgs' logged-in users (description: "logged-in user of <alias>"), max 4 |
 | 4 | `Secret REST` | must start with `⚠️ SECURITY WARNING:` + the warning text from "Secret via REST" (say "the selected org" for `<org>`), ending "Enable -x?" | **"⚠️ Enable (-x)"** — "org-wide; never turned off automatically (optional turn-off at the end)" · **"Don't enable (--no-secret-rest)"** — "client secret must then be copied from Setup UI" |
 
 After the answers:
@@ -108,7 +108,7 @@ After the answers:
 - Then `<S>/prereqs.sh -o <org> 2>&1` — org authenticated and API version supported.
 
 ### Step 2: Show the plan (mandatory, before anything else touches the org)
-Run `<S>/plan.sh <F> [-x|--no-secret-rest] 2>&1`. Stdout is the `Configuration:` + `Plan` text (exit 2 + JSON errors if inputs are invalid — fix with the user). **Paste it verbatim in your message.** Open with one line that names the defaults the user didn't choose, e.g. `Plan (defaults: profile, names, scopes, callback URL, API version, credentials file):`, and close with `Next is the read-only pre-flight.` Tool output alone doesn't count as showing it. The plan uses readable step titles ("Create the service user", "Grant API access to the service user", …). When you refer to steps in the plan, the approval dialog or progress messages, use those titles and never script names.
+Run `<S>/plan.sh <F> [-x|--no-secret-rest] 2>&1`. Stdout is the `Configuration:` + `Plan` text (exit 2 + JSON errors if inputs are invalid — fix with the user). **Paste it verbatim in your message.** Open with one line that names the defaults the user didn't choose, e.g. `Plan (defaults: profile, names, scopes, callback URL, API version, credentials file):`, and close with `Next is the read-only pre-flight.` Tool output alone doesn't count as showing it. The plan uses readable step titles ("Create the integration user", "Grant API access to the integration user", …). When you refer to steps in the plan, the approval dialog or progress messages, use those titles and never script names.
 
 ### Step 3: Pre-flight (read-only)
 Run each `--check`; for steps not already `ok`, run `--validate` when its dependencies exist:
@@ -119,18 +119,18 @@ Run each `--check`; for steps not already `ok`, run `--validate` when its depend
 | secret REST (only with `-x`) | `secret-rest.sh --check -o <org>` (~90s) | `secret-rest.sh --validate -o <org>` | — |
 | External Client Application | `external-client-app.sh --check <F>` | `external-client-app.sh --validate <F>` | user + permset exist |
 
-Run the checks/validates in as few Bash calls as possible. Then report in **one or two sentences**, not a table: what's missing (and will be created/deployed in order), what's already `ok` (skipped), and any drift. Example: `Pre-flight shows the service user, permission set, and External Client Application all missing (I'll create/deploy them in order), while Secret REST is already enabled in tf-org-2, so I'll skip that step.` Steps already `ok` are skipped. Relay `drift` entries (expected vs actual) — on an existing External Client Application, apply overwrites those fields.
+Run the checks/validates in as few Bash calls as possible. Then report in **one or two sentences**, not a table: what's missing (and will be created/deployed in order), what's already `ok` (skipped), and any drift. Example: `Pre-flight shows the integration user, permission set, and External Client Application all missing (I'll create/deploy them in order), while Secret REST is already enabled in tf-org-2, so I'll skip that step.` Steps already `ok` are skipped. Relay `drift` entries (expected vs actual) — on an existing External Client Application, apply overwrites those fields.
 
 **Secret REST already ON before the run** (`-x` chosen, check `ok`): skip apply step 3, remember that **this run didn't enable it**, and carry that fact into the approval (step 4), the turn-off question (step 6) and the report (step 7). Still offer the turn-off in step 6.
 
 ### Step 4: Approval
-Ask for explicit approval before any change. The user may see only the dialog: include the full `plan.sh` text in the "Proceed" option's preview if supported, or in the preceding message otherwise. State org, service user, admin, External Client Application name, `-x` yes/no (with ⚠️ if yes, see below) and which steps will be applied/skipped in the question text. Template:
-`Apply changes in org <org>? Service user: <user> (new|existing). Admin: <email>. External Client Application: <app>. Steps applied: <list>. Skipped: <list with reason, e.g. secret REST (already enabled in the org)>. ⚠️ -x: enables org-wide secret REST access (<"already ON in this org, so nothing to change" if so>).`
+Ask for explicit approval before any change. The user may see only the dialog: include the full `plan.sh` text in the "Proceed" option's preview if supported, or in the preceding message otherwise. State org, integration user, admin, External Client Application name, `-x` yes/no (with ⚠️ if yes, see below) and which steps will be applied/skipped in the question text. Template:
+`Apply changes in org <org>? Integration user: <user> (new|existing). Admin: <email>. External Client Application: <app>. Steps applied: <list>. Skipped: <list with reason, e.g. secret REST (already enabled in the org)>. ⚠️ -x: enables org-wide secret REST access (<"already ON in this org, so nothing to change" if so>).`
 Options: **"Proceed"** (with preview) and **"Cancel"**.
 
 ### Step 5: Apply, one step at a time
 In order; skip steps whose check was `ok`. After each, read the JSON: continue only on exit 0 (`status` `created`/`applied`/`unchanged`); otherwise stop, show `error`/`errors`/`drift`, and propose a fix. You may chain consecutive steps in one Bash call with `&&` so a failure stops the chain. Group the results into **two progress messages**:
-- after steps 1–3: `Service user ✔ created 005…. Permission set ✔ applied and assigned. ⚠️ Secret REST: <enabled | already enabled, skipped>. Next I'll validate and apply the External Client Application.`
+- after steps 1–3: `Integration user ✔ created 005…. Permission set ✔ applied and assigned. ⚠️ Secret REST: <enabled | already enabled, skipped>. Next I'll validate and apply the External Client Application.`
 - after steps 4–6: `The smoke test passed. Last step is the optional turn-off of the secret REST setting.` (if there's no `-x`, go straight to the report)
 1. `<S>/service-user.sh --apply <F> 2>&1`
 2. `<S>/permset.sh --apply <F> 2>&1`

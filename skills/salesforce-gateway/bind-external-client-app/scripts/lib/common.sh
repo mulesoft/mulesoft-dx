@@ -17,7 +17,7 @@ readonly POLICY_TEMPLATE_ID=397
 readonly MIN_GATEWAY_VERSION=1.14.0
 
 # Keys written by create-external-client-app (credentials.sh).
-readonly ENV_CLIENT_ID=TOKENFORCE_CLIENT_ID ENV_CLIENT_SECRET=TOKENFORCE_CLIENT_SECRET ENV_TOKEN_ENDPOINT=TOKENFORCE_TOKEN_ENDPOINT
+readonly ENV_CLIENT_ID=SALESFORCE_GATEWAY_CLIENT_ID ENV_CLIENT_SECRET=SALESFORCE_GATEWAY_CLIENT_SECRET ENV_TOKEN_ENDPOINT=SALESFORCE_GATEWAY_TOKEN_ENDPOINT
 
 # ---------- logging (stderr; never pass secrets) ----------
 LOG_LEVEL_NUM=1
@@ -53,7 +53,7 @@ fail() {
 
 # ---------- flags ----------
 MS_ORG_ID="" MS_ENV_ID="" MS_INSTANCE_ID="" MS_API_ASSET_ID="" MS_UPSTREAM_IDS=() MS_POLICY_ID=""
-MS_TOKEN_FILE=./.mulesoft-token TF_ENV_FILE=./tokenforce.env
+MS_TOKEN_FILE=./.mulesoft-token TF_ENV_FILE=./salesforce-gateway.env
 CFG_CREDENTIAL_LOCATION=body CFG_REQUEST_FORMAT=urlEncoded CFG_SCOPE="" CFG_CACHING_TTL=300 CFG_FETCH_TIMEOUT=15
 CFG_SET=() # config flags given explicitly (update-policy.sh only overrides these)
 

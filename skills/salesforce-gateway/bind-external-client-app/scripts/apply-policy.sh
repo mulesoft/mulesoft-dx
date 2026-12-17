@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # apply-policy.sh — step 7: POST /api/policies/apply-outbound — bind Credential Injection - OAuth2 to the upstream(s)
-# with the External Client App credentials from --env-file (TOKENFORCE_CLIENT_ID / _CLIENT_SECRET / _TOKEN_ENDPOINT).
+# with the External Client App credentials from --env-file (SALESFORCE_GATEWAY_CLIENT_ID / _CLIENT_SECRET / _TOKEN_ENDPOINT).
 # --validate (default): read-only — checks inputs + env file, refuses if already applied, prints the config (secret redacted).
 # --apply: same checks, then creates the policy. The client secret never goes to stdout/logs/argv.
 STEP=apply-policy
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 USAGE="Usage: apply-policy.sh [--validate|--apply] --org-id <org> --env-id <env> --instance-id <id> --api-asset-id <asset>
-  --upstream-id <id> [--upstream-id <id>]... [--env-file ./tokenforce.env]
+  --upstream-id <id> [--upstream-id <id>]... [--env-file ./salesforce-gateway.env]
   [--credential-location body|header] [--request-format urlEncoded|json] [--scope a,b]
   [--caching-ttl 300] [--token-fetch-timeout 15]"
 MODE=validate

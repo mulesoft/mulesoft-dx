@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # update-policy.sh — step 7b: POST /api/policies/update — re-bind an existing Credential Injection - OAuth2 policy
-# to the External Client App credentials from --env-file (TOKENFORCE_CLIENT_ID / _CLIENT_SECRET / _TOKEN_ENDPOINT).
+# to the External Client App credentials from --env-file (SALESFORCE_GATEWAY_CLIENT_ID / _CLIENT_SECRET / _TOKEN_ENDPOINT).
 # Keeps the policy's other settings; only overrides config flags passed explicitly (--scope, --caching-ttl, ...).
 # --validate (default): read-only — prints current vs new config (secret redacted) and the changed keys.
 # --apply: same checks, then updates the policy(ies). The client secret never goes to stdout/logs/argv.
 STEP=update-policy
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 USAGE="Usage: update-policy.sh [--validate|--apply] --org-id <org> --env-id <env> --instance-id <id> --api-asset-id <asset>
-  --upstream-id <id> [--upstream-id <id>]... [--policy-id <id>] [--env-file ./tokenforce.env]
+  --upstream-id <id> [--upstream-id <id>]... [--policy-id <id>] [--env-file ./salesforce-gateway.env]
   [--credential-location body|header] [--request-format urlEncoded|json] [--scope a,b]
   [--caching-ttl N] [--token-fetch-timeout N]"
 MODE=validate
@@ -39,7 +39,7 @@ if [[ $targets == '[]' ]]; then
   exit "$EX_NOT_READY"
 fi
 
-# Overrides: tokenforce.env credentials always; other keys only if their flag was given.
+# Overrides: salesforce-gateway.env credentials always; other keys only if their flag was given.
 set_keys=$(json_array "${CFG_SET[@]+"${CFG_SET[@]}"}")
 scope=$(jq -nc --arg s "$CFG_SCOPE" '$s | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))')
 overrides=$(jq -nc --arg ts "$token_endpoint" --arg cid "$client_id" --arg loc "$CFG_CREDENTIAL_LOCATION" \

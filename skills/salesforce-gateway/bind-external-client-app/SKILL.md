@@ -1,11 +1,11 @@
 ---
 name: bind-external-client-app
 description: >-
-  Bind the Tokenforce External Client Application credentials (tokenforce.env
+  Bind the Salesforce Gateway External Client Application credentials (salesforce-gateway.env
   from create-external-client-app) to a MuleSoft LLM Proxy by applying or
   updating the "Credential Injection - OAuth2" outbound policy on its
   upstream. TRIGGER when: the user asks to inject/bind/configure the
-  Tokenforce or External Client App credentials in MuleSoft, an LLM Proxy,
+  Salesforce Gateway or External Client App credentials in MuleSoft, an LLM Proxy,
   Omni or Flex Gateway. DO NOT TRIGGER when: the External Client Application
   doesn't exist yet in Salesforce (skill create-external-client-app), or for
   generic policies on non-LLM API instances (skill apply-policy-to-api-instance).
@@ -25,20 +25,20 @@ One script per API request in `scripts/`. **You** orchestrate them: run them in 
 
 **Use this skill when the user asks to:**
 
-- "Inject the Tokenforce credentials into my LLM Proxy"
+- "Inject the Salesforce Gateway credentials into my LLM Proxy"
 - "Bind the External Client App to MuleSoft"
-- "Rotate / update the Tokenforce client secret on the gateway"
+- "Rotate / update the Salesforce Gateway client secret on the gateway"
 
-**Trigger keywords:** inject · bind · configure · update · Tokenforce · External Client App · LLM Proxy · Omni Gateway · Flex Gateway · Credential Injection OAuth2.
+**Trigger keywords:** inject · bind · configure · update · Salesforce Gateway · External Client App · LLM Proxy · Omni Gateway · Flex Gateway · Credential Injection OAuth2.
 
-**Do NOT use this skill when:** there is no `tokenforce.env` yet — run skill create-external-client-app first.
+**Do NOT use this skill when:** there is no `salesforce-gateway.env` yet — run skill create-external-client-app first.
 
 ## Prerequisites
 
 ```bash
 jq --version
 curl --version
-test -f ./tokenforce.env && echo ok   # written by create-external-client-app (don't read it)
+test -f ./salesforce-gateway.env && echo ok   # written by create-external-client-app (don't read it)
 ```
 
 The user sets `MULESOFT_URL`, `MULESOFT_OMNI_URL`, `MULESOFT_USER`, `MULESOFT_PASSWORD` in the command environment (see Inputs). The target LLM Proxy must run on `flexGateway` ≥ 1.14.0 (checked by `scripts/runtime.sh`).
@@ -61,11 +61,11 @@ One script per API request; the full table with requests and outputs is under **
 
 ## Workflow
 
-`<S>` = the absolute path to the `scripts/` directory next to this `SKILL.md`. Resolve it from the loaded skill's file path and substitute it literally. Run from the **user's working directory** (where `tokenforce.env` is); the access token is written to `./.mulesoft-token` (chmod 600).
+`<S>` = the absolute path to the `scripts/` directory next to this `SKILL.md`. Resolve it from the loaded skill's file path and substitute it literally. Run from the **user's working directory** (where `salesforce-gateway.env` is); the access token is written to `./.mulesoft-token` (chmod 600).
 
 ### Inputs
 - Env vars (the user sets them; never ask for the password in chat): `MULESOFT_URL` (Anypoint control plane that Omni trusts, e.g. `https://anypoint.mulesoft.com` — it is `anypointUrl` in `$MULESOFT_OMNI_URL/.well-known/omni-configuration`; a token from another control plane gets 401), `MULESOFT_OMNI_URL` (Omni API host, e.g. `https://omni.mulesoft.com`), `MULESOFT_USER`, `MULESOFT_PASSWORD`. If any are missing, tell the user to set them in the command environment and stop.
-- `./tokenforce.env` (or `--env-file`) with `TOKENFORCE_CLIENT_ID`, `TOKENFORCE_TOKEN_ENDPOINT`, `TOKENFORCE_CLIENT_SECRET`. The secret is only there if create-external-client-app ran with `-x` (or it was copied in manually).
+- `./salesforce-gateway.env` (or `--env-file`) with `SALESFORCE_GATEWAY_CLIENT_ID`, `SALESFORCE_GATEWAY_TOKEN_ENDPOINT`, `SALESFORCE_GATEWAY_CLIENT_SECRET`. The secret is only there if create-external-client-app ran with `-x` (or it was copied in manually).
 
 ### Contract (all scripts)
 - stdout = one JSON object `{step, mode, status, ...}`; stderr = logs. Run with `2>&1`; `-v` adds debug.
@@ -96,7 +96,7 @@ One script per API request; the full table with requests and outputs is under **
 6. Report: org, environment, LLM proxy (label + id), upstream (name + id), policy id, token endpoint, client ID.
 
 #### Update (policy already present)
-1. `update-policy.sh --validate …` (same flags as apply). It keeps the policy's other settings (e.g. `cachingTtl`, `scope`) and replaces `oauthService`, `clientId`, `clientSecret` with `tokenforce.env`; config flags override only when passed.
+1. `update-policy.sh --validate …` (same flags as apply). It keeps the policy's other settings (e.g. `cachingTtl`, `scope`) and replaces `oauthService`, `clientId`, `clientSecret` with `salesforce-gateway.env`; config flags override only when passed.
 2. Show, per policy: id, upstream, `changed` keys, and current → new for each changed key (`clientSecret` is always replaced; shown as `***`). If only `clientSecret` changed, say the policy already points at this app and the update only re-sets the secret. Ask for explicit **Update / Cancel** approval.
 3. `update-policy.sh --apply …`, then `policies.sh … --upstream-id <U>` to confirm `present`. Report as in step 6 (status: updated).
 
@@ -104,7 +104,7 @@ One script per API request; the full table with requests and outputs is under **
 `grantType: clientCredentials`, `credentialLocation: body`, `tokenRequestBodyFormat: urlEncoded`, `overwrite: true`, `tokenFetchTimeout: 15`, `allowRequestWithoutCredential: false`, `cachingTtl: 300`. Asset `credential-injection-oauth2` 1.3.0 (template 397).
 
 ## Secrets
-Never read, cat, source or paste `tokenforce.env` or `.mulesoft-token`, and never echo `MULESOFT_PASSWORD`. Scripts pass the password, token and client secret via stdin/env/temp files (chmod 600, deleted on exit), never argv or stdout. API error messages are redacted (known secret values and secret-looking JSON keys → `***`) before they're logged or emitted. The client ID and token endpoint are not secret.
+Never read, cat, source or paste `salesforce-gateway.env` or `.mulesoft-token`, and never echo `MULESOFT_PASSWORD`. Scripts pass the password, token and client secret via stdin/env/temp files (chmod 600, deleted on exit), never argv or stdout. API error messages are redacted (known secret values and secret-looking JSON keys → `***`) before they're logged or emitted. The client ID and token endpoint are not secret.
 
 ## Known gaps
 - No delete. Update re-uses the existing policy's `assetVersion`.
@@ -118,9 +118,9 @@ Never read, cat, source or paste `tokenforce.env` or `.mulesoft-token`, and neve
 
 **`apply-policy.sh` returns `exists` (exit 1):** the policy is already on that upstream. Follow the **Update** flow instead.
 
-**`TOKENFORCE_CLIENT_SECRET` missing from `tokenforce.env`:** create-external-client-app ran without `-x`. Re-run it with `-x`, or have the user copy the secret in from Setup UI.
+**`SALESFORCE_GATEWAY_CLIENT_SECRET` missing from `salesforce-gateway.env`:** create-external-client-app ran without `-x`. Re-run it with `-x`, or have the user copy the secret in from Setup UI.
 
 ## Related Skills
 
-- **skill create-external-client-app**: creates the Salesforce External Client Application and writes the `tokenforce.env` this skill consumes. Run it first.
+- **skill create-external-client-app**: creates the Salesforce External Client Application and writes the `salesforce-gateway.env` this skill consumes. Run it first.
 - **skill apply-policy-to-api-instance**: generic policy application for API instances that aren't LLM Proxies.

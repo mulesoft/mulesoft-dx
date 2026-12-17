@@ -34,7 +34,7 @@ Configuration:
   callback URL                : $TF_CALLBACK_URL
   API version                 : $TF_API_VERSION
   enable secret REST          : $TF_ENABLE_SECRET_REST$secret_flag   (-x; org-wide setting, needed to fetch the client secret)
-  credentials file            : $TF_ENV_FILE  (TOKENFORCE_CLIENT_ID, TOKENFORCE_TOKEN_ENDPOINT, TOKENFORCE_CLIENT_SECRET; chmod 600)
+  credentials file            : $TF_ENV_FILE  (SALESFORCE_GATEWAY_CLIENT_ID, SALESFORCE_GATEWAY_TOKEN_ENDPOINT, SALESFORCE_GATEWAY_CLIENT_SECRET; chmod 600)
 
 Plan (each step is checked before and after; nothing changes until you approve):
   1. Create the service user

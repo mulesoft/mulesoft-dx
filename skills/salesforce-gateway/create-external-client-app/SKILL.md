@@ -1,11 +1,11 @@
 ---
 name: create-external-client-app
 description: >-
-  Set up the Tokenforce LLM External Client Application in a Salesforce org —
+  Set up the Salesforce Gateway LLM External Client Application in a Salesforce org —
   service user, permission set, External Client Application + OAuth policies,
   credential retrieval, client_credentials smoke test — step by step with a
   check before and after each change. TRIGGER when: the user asks to
-  create/set up/provision/verify the Tokenforce LLM External Client
+  create/set up/provision/verify the Salesforce Gateway LLM External Client
   Application, "configure Salesforce" for the LLM Gateway guide, or log in to
   a new org for that purpose. DO NOT TRIGGER when: the credentials already
   exist and the user wants them applied to a MuleSoft LLM Proxy (skill
@@ -18,7 +18,7 @@ metadata:
   version: "0.1.0"
 ---
 
-# Set up Tokenforce LLM External Client Application
+# Set up Salesforce Gateway LLM External Client Application
 
 The setup is split into small step scripts in `scripts/`. **You** orchestrate them: collect values in the conversation, show the plan, get approval, then run each step as **check → validate → apply**, reading each step's JSON result before moving on.
 
@@ -26,13 +26,13 @@ The setup is split into small step scripts in `scripts/`. **You** orchestrate th
 
 **Use this skill when the user asks to:**
 
-- "Create the Tokenforce External Client Application in my org"
+- "Create the Salesforce Gateway External Client Application in my org"
 - "Configure Salesforce for the LLM Gateway"
-- "Verify the Tokenforce client_credentials flow works"
+- "Verify the Salesforce Gateway client_credentials flow works"
 
-**Trigger keywords:** create · set up · provision · verify · External Client Application · Tokenforce · LLM Gateway · client_credentials · service user.
+**Trigger keywords:** create · set up · provision · verify · External Client Application · Salesforce Gateway · LLM Gateway · client_credentials · service user.
 
-**Do NOT use this skill when:** the user wants to apply existing Tokenforce credentials to a MuleSoft LLM Proxy — use skill bind-external-client-app.
+**Do NOT use this skill when:** the user wants to apply existing Salesforce Gateway credentials to a MuleSoft LLM Proxy — use skill bind-external-client-app.
 
 ## Prerequisites
 
@@ -61,7 +61,7 @@ One script per step; each prints one JSON object on stdout. `-h` shows flags.
 | `scripts/permset.sh` | Permission set (ApiEnabled) + assignment | stdout |
 | `scripts/secret-rest.sh` | Org setting "Allow REST API access to consumer secrets" | stdout |
 | `scripts/external-client-app.sh` | External Client Application + OAuth policies | stdout |
-| `scripts/credentials.sh` | Fetch Client ID (+ secret) | `./tokenforce.env` (chmod 600) |
+| `scripts/credentials.sh` | Fetch Client ID (+ secret) | `./salesforce-gateway.env` (chmod 600) |
 | `scripts/smoke-test.sh` | client_credentials token request | stdout |
 
 ## Reference files
@@ -76,7 +76,7 @@ One script per step; each prints one JSON object on stdout. `-h` shows flags.
 
 ### Conversation flow (follow exactly)
 The user wants every run to feel the same. Between tool calls, write short plain-prose messages, with no headings and no filler:
-- **Start**: one line: `Using create-external-client-app to set up the Tokenforce LLM External Client Application. I'll start with the local prerequisites and the org list.`
+- **Start**: one line: `Using create-external-client-app to set up the Salesforce Gateway LLM External Client Application. I'll start with the local prerequisites and the org list.`
 - **Every progress message**: say what just happened in 1–2 sentences, then what comes next (`Next I'll …` / `Next is …` / `Last step is …`). Don't narrate commands, and don't dump raw JSON.
 - **Summarize; don't tabulate intermediate results.** Prereqs, orgs and pre-flight each get one sentence (examples in steps 1 and 3). The only tables are the plan text (step 2) and the final report (step 7).
 - **Questions**: use the host's interactive question tool when available; otherwise ask in chat. Each question must make sense on its own (the user may see only the dialog), so put the context and state inside the question text. Never infer consent from a suggested or preselected answer.
@@ -96,8 +96,8 @@ Then ask **all four inputs together** if the question tool supports four questio
 
 | # | header | question | options (2–4; free text always via "Other") |
 |---|---|---|---|
-| 1 | `Org` | "Which Salesforce org should the Tokenforce LLM External Client Application be created in?" | up to 3 orgs (prefer connected; label = alias, description = username + URL) + **"Log in to a new org"** (description: "give its My Domain URL and an alias next") |
-| 2 | `Service user` | "Service user (-u): a NEW user created as the External Client Application's run-as user — client_credentials tokens act as this user. Must be a unique username in user@domain form." | up to 3 suggestions `tokenforce-svc.<alias>@<domain of that org's username>` for the orgs listed in Q1 (description: "for org <alias>") + mention typing one via Other |
+| 1 | `Org` | "Which Salesforce org should the Salesforce Gateway LLM External Client Application be created in?" | up to 3 orgs (prefer connected; label = alias, description = username + URL) + **"Log in to a new org"** (description: "give its My Domain URL and an alias next") |
+| 2 | `Service user` | "Service user (-u): a NEW user created as the External Client Application's run-as user — client_credentials tokens act as this user. Must be a unique username in user@domain form." | up to 3 suggestions `salesforce-gateway-svc.<alias>@<domain of that org's username>` for the orgs listed in Q1 (description: "for org <alias>") + mention typing one via Other |
 | 3 | `Admin email` | "Admin email (-e): the External Client Application's contact owner; also used as the new service user's email." | distinct emails/usernames of the listed orgs' logged-in users (description: "logged-in user of <alias>"), max 4 |
 | 4 | `Secret REST` | must start with `⚠️ SECURITY WARNING:` + the warning text from "Secret via REST" (say "the selected org" for `<org>`), ending "Enable -x?" | **"⚠️ Enable (-x)"** — "org-wide; never turned off automatically (optional turn-off at the end)" · **"Don't enable (--no-secret-rest)"** — "client secret must then be copied from Setup UI" |
 
@@ -136,7 +136,7 @@ In order; skip steps whose check was `ok`. After each, read the JSON: continue o
 2. `<S>/permset.sh --apply <F> 2>&1`
 3. only with `-x`: `<S>/secret-rest.sh --apply --yes -o <org> 2>&1`
 4. `<S>/external-client-app.sh --validate <F> 2>&1` if it wasn't validated in pre-flight, then `<S>/external-client-app.sh --apply <F> 2>&1`
-5. `<S>/credentials.sh <F> 2>&1` — read-only in the org; writes `TOKENFORCE_CLIENT_ID`, `TOKENFORCE_TOKEN_ENDPOINT` (+ `TOKENFORCE_CLIENT_SECRET` if retrievable) to `./tokenforce.env` (chmod 600); returns `client_id`, `secret_retrieved`, `env_file`, `token_endpoint`.
+5. `<S>/credentials.sh <F> 2>&1` — read-only in the org; writes `SALESFORCE_GATEWAY_CLIENT_ID`, `SALESFORCE_GATEWAY_TOKEN_ENDPOINT` (+ `SALESFORCE_GATEWAY_CLIENT_SECRET` if retrievable) to `./salesforce-gateway.env` (chmod 600); returns `client_id`, `secret_retrieved`, `env_file`, `token_endpoint`.
 6. If `secret_retrieved`: `<S>/smoke-test.sh -o <org> [--env-file <path>] 2>&1` (reads both values from the env file). Exit 6 (`rejected`): policies can take ~1 min to propagate — wait ~60s and re-run once before reporting.
 
 Re-running is safe: checks are read-only, the user is reused, deploys are upserts.
@@ -144,7 +144,7 @@ Re-running is safe: checks are read-only, the user is reused, deploys are upsert
 ### Step 6: Optional: turn the secret REST setting back off (only if `-x` was used)
 After step 5, ask via the question tool or chat. **Always state explicitly whether the client secret was already retrieved** — that's what makes turning it off safe (or not). Base it on `credentials.sh`'s `secret_retrieved` / `env_file`:
 If the setting was already ON before this run, insert `Note: it was already ON before this run (not enabled by this setup).` right after the first sentence of the question.
-- **Secret retrieved** — question: `⚠️ The org-wide setting "Allow REST API access to consumer secrets" is still ON in <org>. ✔ The client secret was already retrieved and saved as `TOKENFORCE_CLIENT_SECRET` in <env_file>, so turning the setting off won't affect it. Turn it off now?` Options: **"Turn off (Recommended)"** — "secret in <env_file> stays valid; only future REST fetches of secrets are blocked (the MuleSoft credentials skill would need it on again to fetch the secret itself)" — and **"Leave it on"**.
+- **Secret retrieved** — question: `⚠️ The org-wide setting "Allow REST API access to consumer secrets" is still ON in <org>. ✔ The client secret was already retrieved and saved as `SALESFORCE_GATEWAY_CLIENT_SECRET` in <env_file>, so turning the setting off won't affect it. Turn it off now?` Options: **"Turn off (Recommended)"** — "secret in <env_file> stays valid; only future REST fetches of secrets are blocked (the MuleSoft credentials skill would need it on again to fetch the secret itself)" — and **"Leave it on"**.
 - **Secret NOT retrieved** — question: `⚠️ The org-wide setting … is still ON in <org>. ✖ The client secret was NOT retrieved. If you turn it off, the secret can only be copied from Setup UI. Turn it off anyway?` Options: **"Leave it on and retry credentials"** / **"Turn off anyway"**.
 
 Run: `<S>/secret-rest.sh --apply --disable -o <org> --env-file <env_file> 2>&1`. Its log line and JSON (`secret_retrieved`, `env_file`) confirm the secret state — relay that line. Done = exit 0, `status: applied`, `enabled: false` (~90s re-check). Don't post a separate message for this step; go straight to the final report (step 7), which covers it.
@@ -152,7 +152,7 @@ Run: `<S>/secret-rest.sh --apply --disable -o <org> --env-file <env_file> 2>&1`.
 - Later/standalone: if the user asks to turn it off, run `secret-rest.sh --check --disable -o <org> --env-file <path>` then `--apply --disable` with the same flags, and say whether the secret was already retrieved (from the script's output) before applying.
 
 ### Step 7: Report
-Open with one headline sentence: `The Tokenforce LLM External Client Application is set up in <org>, and the client_credentials smoke test passed.` (or say what failed). Then a two-column markdown table `Item | Value`, with rows in this order:
+Open with one headline sentence: `The Salesforce Gateway LLM External Client Application is set up in <org>, and the client_credentials smoke test passed.` (or say what failed). Then a two-column markdown table `Item | Value`, with rows in this order:
 | Item | Value |
 |---|---|
 | My Domain | `https://…` |
@@ -162,7 +162,7 @@ Open with one headline sentence: `The Tokenforce LLM External Client Application
 | Run-as user | `<username> (<005… id>), new|existing` |
 | Permission set | `<name>, assigned to the run-as user` |
 | Scopes | `<scopes> (the token came back with scope <scope>)` |
-| Credentials file | `<env_file> (TOKENFORCE_CLIENT_ID, TOKENFORCE_TOKEN_ENDPOINT and TOKENFORCE_CLIENT_SECRET, chmod 600)`, or say the secret was "not retrieved — copy from Setup UI or re-run with `-x`" |
+| Credentials file | `<env_file> (SALESFORCE_GATEWAY_CLIENT_ID, SALESFORCE_GATEWAY_TOKEN_ENDPOINT and SALESFORCE_GATEWAY_CLIENT_SECRET, chmod 600)`, or say the secret was "not retrieved — copy from Setup UI or re-run with `-x`" |
 | Smoke test | `Token issued (Bearer)` / failure reason |
 
 After the table, give the secret-REST outcome (only if `-x` was used):
@@ -183,7 +183,7 @@ Enables an **org-wide** setting. Always ask (question 4 of the input dialog in s
 Consent = "⚠️ Enable (-x)" chosen in step 1 (and confirmed again in the step 4 approval). `secret-rest.sh --apply` refuses without `--yes`; pass `--yes` only after that consent.
 
 ## Secrets
-`credentials.sh` writes `TOKENFORCE_CLIENT_ID=…`, `TOKENFORCE_TOKEN_ENDPOINT=…` and `TOKENFORCE_CLIENT_SECRET=…` to `--env-file` (default `./tokenforce.env` in the user's working directory; other lines in an existing file are kept). The file is written atomically and is **owner-only** (chmod 600). The secret is never printed. **Do not read, cat, source, or paste that file** or echo the secret; just say where it is and which keys it holds. Never run `sf org list --json` or `sf org display --json` yourself — they print access tokens; to inspect orgs use `<S>/sf-org-list.sh` (same JSON, tokens removed). The Client ID and token endpoint are not secret (both are in the JSON result).
+`credentials.sh` writes `SALESFORCE_GATEWAY_CLIENT_ID=…`, `SALESFORCE_GATEWAY_TOKEN_ENDPOINT=…` and `SALESFORCE_GATEWAY_CLIENT_SECRET=…` to `--env-file` (default `./salesforce-gateway.env` in the user's working directory; other lines in an existing file are kept). The file is written atomically and is **owner-only** (chmod 600). The secret is never printed. **Do not read, cat, source, or paste that file** or echo the secret; just say where it is and which keys it holds. Never run `sf org list --json` or `sf org display --json` yourself — they print access tokens; to inspect orgs use `<S>/sf-org-list.sh` (same JSON, tokens removed). The Client ID and token endpoint are not secret (both are in the JSON result).
 
 ## Troubleshooting
 
@@ -199,4 +199,4 @@ Consent = "⚠️ Enable (-x)" chosen in step 1 (and confirmed again in the step
 
 ## Related Skills
 
-- **skill bind-external-client-app**: applies the `tokenforce.env` credentials this skill writes to a MuleSoft LLM Proxy via the "Credential Injection - OAuth2" outbound policy. Run it after this skill.
+- **skill bind-external-client-app**: applies the `salesforce-gateway.env` credentials this skill writes to a MuleSoft LLM Proxy via the "Credential Injection - OAuth2" outbound policy. Run it after this skill.

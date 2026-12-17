@@ -9,7 +9,7 @@
 STEP=secret-rest
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/metadata.sh"
-USAGE="Usage: secret-rest.sh [--check|--validate|--apply] [--disable] [--yes] -o <org> [--api-version ..] [--env-file ./tokenforce.env]
+USAGE="Usage: secret-rest.sh [--check|--validate|--apply] [--disable] [--yes] -o <org> [--api-version ..] [--env-file ./salesforce-gateway.env]
   (no --disable) target = enabled; --apply needs --yes
   --disable      target = disabled. Reports whether the secret was already retrieved ($ENV_CLIENT_SECRET set in --env-file):
                  turning the setting off does not affect an already-retrieved secret."

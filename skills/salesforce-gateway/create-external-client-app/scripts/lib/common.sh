@@ -44,11 +44,11 @@ fail() {
 # Every script shares this parser; each script then calls `require` for what it needs.
 # Defaults match the original installer.
 TF_ORG="" TF_SERVICE_USER="" TF_ADMIN_EMAIL="" TF_LOGIN_URL="" TF_CLIENT_ID=""
-TF_APP_NAME=Tokenforce_LLM_Service TF_APP_LABEL="" TF_PERMSET_NAME=Tokenforce_LLM_Service_Access TF_PERMSET_LABEL=""
+TF_APP_NAME=Salesforce_Gateway_LLM_Service TF_APP_LABEL="" TF_PERMSET_NAME=Salesforce_Gateway_LLM_Service_Access TF_PERMSET_LABEL=""
 TF_OAUTH_SCOPES=SFApiPlatform TF_CALLBACK_URL=https://login.salesforce.com/services/oauth2/success
 TF_PROFILE_NAME="Minimum Access - API Only Integrations" TF_USER_ALIAS=tfsvc
-TF_USER_FIRST_NAME=Tokenforce TF_USER_LAST_NAME="Gateway Service"
-TF_API_VERSION=65.0 TF_DEPLOY_WAIT_MIN=20 TF_ENV_FILE=./tokenforce.env TF_ENABLE_SECRET_REST=false
+TF_USER_FIRST_NAME=Salesforce TF_USER_LAST_NAME="Gateway Service"
+TF_API_VERSION=65.0 TF_DEPLOY_WAIT_MIN=20 TF_ENV_FILE=./salesforce-gateway.env TF_ENABLE_SECRET_REST=false
 ASSUME_YES=false DISABLE=false KEEP_DIR=""
 
 readonly COMMON_FLAGS_HELP="Common: -v/--verbose (debug logs to stderr), -h/--help.
@@ -155,7 +155,7 @@ xml_escape() {
 }
 
 # ---------- sf / REST ----------
-WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tokenforce.XXXXXX")
+WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/salesforce-gateway.XXXXXX")
 SF_STDERR_LOG="$WORK_DIR/sf-stderr.log"
 _cleanup() {
   if [[ -n $KEEP_DIR ]]; then
@@ -241,7 +241,7 @@ drift_add() { DRIFT=$(jq -c --arg w "$1" --arg e "$2" --arg a "$3" '. + [{field:
 expect_eq() { [[ $2 == "$3" ]] || drift_add "$1" "$2" "$3"; }
 
 # ---------- credentials env file (KEY=VALUE, chmod 600; values never logged) ----------
-readonly ENV_CLIENT_ID=TOKENFORCE_CLIENT_ID ENV_CLIENT_SECRET=TOKENFORCE_CLIENT_SECRET ENV_TOKEN_ENDPOINT=TOKENFORCE_TOKEN_ENDPOINT
+readonly ENV_CLIENT_ID=SALESFORCE_GATEWAY_CLIENT_ID ENV_CLIENT_SECRET=SALESFORCE_GATEWAY_CLIENT_SECRET ENV_TOKEN_ENDPOINT=SALESFORCE_GATEWAY_TOKEN_ENDPOINT
 
 # env_get <file> <KEY>  — value of the last KEY=... line (surrounding quotes stripped); empty if absent
 env_get() {
@@ -258,7 +258,7 @@ env_write() {
   shift
   for kv in "$@"; do keys+=("${kv%%=*}"); done
   pat=$(IFS='|'; echo "${keys[*]}")
-  tmp=$(umask 077; mktemp "$(dirname "$file")/.tokenforce.env.XXXXXX") || return 1
+  tmp=$(umask 077; mktemp "$(dirname "$file")/.salesforce-gateway.env.XXXXXX") || return 1
   if [[ -f $file ]]; then grep -Ev "^($pat)=" "$file" >"$tmp" || true; fi
   printf '%s\n' "$@" >>"$tmp"
   chmod 600 "$tmp" && mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }

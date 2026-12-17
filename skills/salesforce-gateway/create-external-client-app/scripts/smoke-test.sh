@@ -3,8 +3,8 @@
 # Credentials go to curl via stdin, never argv. Prints token metadata only (never the token).
 STEP=smoke-test
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
-USAGE="Usage: smoke-test.sh -o <org> [--env-file ./tokenforce.env] [--client-id <id>]
-Reads TOKENFORCE_CLIENT_ID / TOKENFORCE_CLIENT_SECRET from --env-file (--client-id overrides the ID).
+USAGE="Usage: smoke-test.sh -o <org> [--env-file ./salesforce-gateway.env] [--client-id <id>]
+Reads SALESFORCE_GATEWAY_CLIENT_ID / SALESFORCE_GATEWAY_CLIENT_SECRET from --env-file (--client-id overrides the ID).
 Exit 6 if rejected — new policies can take ~1 minute to propagate; re-run."
 MODE=check
 parse_flags "$@"

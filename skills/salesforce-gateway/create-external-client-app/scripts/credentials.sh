@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # credentials.sh — read the External Client Application's consumer key (Client ID) and, if the org allows it, the secret, via Connect REST.
-# Read-only in the org. Writes TOKENFORCE_CLIENT_ID, TOKENFORCE_TOKEN_ENDPOINT and TOKENFORCE_CLIENT_SECRET to --env-file
-# (default ./tokenforce.env, owner-only chmod 600) — the secret never goes to stdout/logs.
+# Read-only in the org. Writes SALESFORCE_GATEWAY_CLIENT_ID, SALESFORCE_GATEWAY_TOKEN_ENDPOINT and SALESFORCE_GATEWAY_CLIENT_SECRET to --env-file
+# (default ./salesforce-gateway.env, owner-only chmod 600) — the secret never goes to stdout/logs.
 # Output: client_id (not secret), secret_retrieved, env_file, token_endpoint.
 STEP=credentials
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
-USAGE="Usage: credentials.sh -o <org> [--app-name ..] [--api-version ..] [--env-file ./tokenforce.env]
+USAGE="Usage: credentials.sh -o <org> [--app-name ..] [--api-version ..] [--env-file ./salesforce-gateway.env]
 Secret is only returned when secret-rest.sh is enabled AND the caller has ViewClientSecret + ExternalClientAppDeveloper."
 MODE=fetch
 parse_flags "$@"

@@ -1020,6 +1020,19 @@ export function editMunitVersion(pomPath, version, log) {
   }
 }
 
+const RUNTIME_VERSION_PROPERTY = 'app.runtime';
+const RUNTIME_VERSION_REF = `\${${RUNTIME_VERSION_PROPERTY}}`;
+
+const EMPTY_RUNTIME_VERSION = /<runtimeVersion>\s*<\/runtimeVersion>|<runtimeVersion\s*\/>/;
+
+const RUNTIME_VERSION_KIND = Object.freeze({
+  PROPERTY_REFERENCE: 'property-reference',
+  LITERAL_PIN: 'literal-pin',
+  EMPTY: 'empty',
+  UNRECOGNIZED: 'unrecognized',
+  ABSENT: 'absent',
+});
+
 /**
  * Pin the munit-maven-plugin's embedded test runtime to the target runtime.
  *
@@ -1040,15 +1053,17 @@ export function editMunitVersion(pomPath, version, log) {
  * @param {Array<object>} log Mutated with a per-file status entry.
  */
 export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
+  const logEntry = (fields) => ({ file: pomPath, ...fields });
+
   if (!existsSync(pomPath)) {
-    log.push({ file: pomPath, status: 'error', reason: 'pom.xml not found' });
+    log.push(logEntry({ status: 'error', reason: 'pom.xml not found' }));
     return;
   }
   const text = _read(pomPath);
 
   const munitBlocks = _findPluginBlocks(text).filter(_isMunitPlugin);
   if (munitBlocks.length === 0) {
-    log.push({ file: pomPath, status: 'no-op', reason: 'munit-maven-plugin block not found' });
+    log.push(logEntry({ status: 'no-op', reason: 'munit-maven-plugin block not found' }));
     return;
   }
 
@@ -1057,59 +1072,70 @@ export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
   const referencedProperties = new Set();
   const blocksToInsertInto = [];
 
+  // Sort each MUnit block by its <runtimeVersion>: log and skip it, queue its property for a bump, or queue it for an insert.
   munitBlocks.forEach((block, index) => {
     const declared = _classifyRuntimeVersion(_blankOutComments(block.inner));
     switch (declared.kind) {
-      case 'property-reference':
+      case RUNTIME_VERSION_KIND.PROPERTY_REFERENCE:
         if (targetRuntime) {
           referencedProperties.add(declared.propertyName);
         } else {
-          entries.push({ file: pomPath, status: 'warn', reason: `runtimeVersion references \${${declared.propertyName}} but no target runtime supplied — left unchanged${labelFor(index)}` });
+          const reason = `runtimeVersion references \${${declared.propertyName}} but no target runtime supplied — left unchanged`;
+          entries.push(logEntry({ status: 'warn', reason: reason + labelFor(index) }));
         }
         break;
-      case 'literal-pin':
-        entries.push({ file: pomPath, status: 'no-op', reason: `runtimeVersion is a literal pin — left untouched${labelFor(index)}` });
+      case RUNTIME_VERSION_KIND.LITERAL_PIN:
+        entries.push(logEntry({ status: 'no-op', reason: `runtimeVersion is a literal pin — left untouched${labelFor(index)}` }));
         break;
-      case 'unrecognized':
-        entries.push({ file: pomPath, status: 'no-op', reason: `runtimeVersion present (unrecognized shape) — left untouched${labelFor(index)}` });
+      case RUNTIME_VERSION_KIND.UNRECOGNIZED:
+        entries.push(logEntry({ status: 'no-op', reason: `runtimeVersion present (unrecognized shape) — left untouched${labelFor(index)}` }));
         break;
-      case 'absent':
+      case RUNTIME_VERSION_KIND.EMPTY:
+      case RUNTIME_VERSION_KIND.ABSENT:
         blocksToInsertInto.push({ block, index });
         break;
+      default:
+        throw new Error(`unhandled runtimeVersion kind: ${declared.kind}`);
     }
   });
 
+  // Insert <runtimeVersion> into each queued block, last to first so earlier blocks' positions stay valid.
   let newText = text;
-  const insertEntries = [];
-  for (const { block, index } of blocksToInsertInto.reverse()) {
+  for (const { block } of [...blocksToInsertInto].reverse()) {
     newText = _replacePluginInner(newText, block, _addRuntimeVersion(block.inner));
-    insertEntries.unshift({ file: pomPath, status: 'applied', changes: [`munit-maven-plugin <runtimeVersion>=${RUNTIME_VERSION_REF} (inserted)${labelFor(index)}`] });
   }
-  entries.push(...insertEntries);
+  if (blocksToInsertInto.length > 0 && targetRuntime) referencedProperties.add(RUNTIME_VERSION_PROPERTY);
+  for (const { index } of blocksToInsertInto) {
+    const change = `munit-maven-plugin <runtimeVersion>=${RUNTIME_VERSION_REF} (inserted)${labelFor(index)}`;
+    entries.push(logEntry({ status: 'applied', changes: [change] }));
+  }
 
   for (const propertyName of referencedProperties) {
     const bump = _bumpReferencedProperty(newText, propertyName, targetRuntime);
     newText = bump.text;
-    entries.push({ file: pomPath, ...bump.entry });
+    entries.push(logEntry(bump.entry));
   }
 
   if (newText !== text) _write(pomPath, newText);
   log.push(...entries);
 }
 
-const RUNTIME_VERSION_REF = '${app.runtime}';
-
 function _isMunitPlugin(pluginBlock) {
   return _pluckChild(pluginBlock.inner, 'artifactId') === 'munit-maven-plugin';
 }
 
 function _classifyRuntimeVersion(pluginInner) {
+  if (EMPTY_RUNTIME_VERSION.test(pluginInner)) return { kind: RUNTIME_VERSION_KIND.EMPTY };
   const simpleElement = pluginInner.match(/<runtimeVersion>([^<]*)<\/runtimeVersion>/);
   if (simpleElement) {
     const reference = simpleElement[1].trim().match(/^\$\{([^}]+)\}$/);
-    return reference ? { kind: 'property-reference', propertyName: reference[1] } : { kind: 'literal-pin' };
+    return reference
+      ? { kind: RUNTIME_VERSION_KIND.PROPERTY_REFERENCE, propertyName: reference[1] }
+      : { kind: RUNTIME_VERSION_KIND.LITERAL_PIN };
   }
-  return /<runtimeVersion>/.test(pluginInner) ? { kind: 'unrecognized' } : { kind: 'absent' };
+  return /<runtimeVersion>/.test(pluginInner)
+    ? { kind: RUNTIME_VERSION_KIND.UNRECOGNIZED }
+    : { kind: RUNTIME_VERSION_KIND.ABSENT };
 }
 
 function _replacePluginInner(text, pluginBlock, newInner) {
@@ -1121,15 +1147,22 @@ function _blankOut(text, pattern) {
 }
 
 function _blankOutComments(text) {
-  return _blankOut(text, /<!--[\s\S]*?-->/g);
+  return _commentRanges(text).reduceRight(
+    (blanked, [start, end]) => blanked.slice(0, start) + ' '.repeat(end - start) + blanked.slice(end),
+    text
+  );
+}
+
+function _configurationRange(match, selfClosing) {
+  return { start: match.index, end: match.index + match[0].length, selfClosing };
 }
 
 function _findPluginLevelConfiguration(pluginInner) {
   const pluginLevelOnly = _blankOut(_blankOutComments(pluginInner), /<executions>[\s\S]*?<\/executions>/g);
   const selfClosing = pluginLevelOnly.match(/<configuration(?:\s[^>]*?)?\s*\/>/);
-  if (selfClosing) return { start: selfClosing.index, end: selfClosing.index + selfClosing[0].length, selfClosing: true };
+  if (selfClosing) return _configurationRange(selfClosing, true);
   const opening = pluginLevelOnly.match(/<configuration(?:\s[^>]*)?>/);
-  if (opening) return { start: opening.index, end: opening.index + opening[0].length, selfClosing: false };
+  if (opening) return _configurationRange(opening, false);
   return null;
 }
 
@@ -1140,14 +1173,23 @@ function _addRuntimeVersion(pluginInner) {
   const childIndent = configurationIndent + (configurationIndent.includes('\t') ? '\t' : '  ');
   const runtimeVersionElement = `<runtimeVersion>${RUNTIME_VERSION_REF}</runtimeVersion>`;
 
+  if (EMPTY_RUNTIME_VERSION.test(pluginInner)) return pluginInner.replace(EMPTY_RUNTIME_VERSION, runtimeVersionElement);
+
+  const isSingleLine = !pluginInner.includes('\n');
   const configuration = _findPluginLevelConfiguration(pluginInner);
   if (configuration?.selfClosing) {
+    if (isSingleLine) {
+      return pluginInner.slice(0, configuration.start) + `<configuration>${runtimeVersionElement}</configuration>` + pluginInner.slice(configuration.end);
+    }
     const expanded = `<configuration>${eol}${childIndent}${runtimeVersionElement}${eol}${configurationIndent}</configuration>`;
     return pluginInner.slice(0, configuration.start) + expanded + pluginInner.slice(configuration.end);
   }
   if (configuration) {
-    return pluginInner.slice(0, configuration.end) + `${eol}${childIndent}${runtimeVersionElement}` + pluginInner.slice(configuration.end);
+    const hasContentOnSameLine = !/^\s/.test(pluginInner.slice(configuration.end));
+    const separator = hasContentOnSameLine ? '' : `${eol}${childIndent}`;
+    return pluginInner.slice(0, configuration.end) + separator + runtimeVersionElement + pluginInner.slice(configuration.end);
   }
+  if (isSingleLine) return `${pluginInner}<configuration>${runtimeVersionElement}</configuration>`;
   const trailingIndent = pluginInner.match(/[ \t]*$/)[0];
   const newConfiguration = `${configurationIndent}<configuration>${eol}${childIndent}${runtimeVersionElement}${eol}${configurationIndent}</configuration>${eol}`;
   return pluginInner.slice(0, pluginInner.length - trailingIndent.length) + newConfiguration + trailingIndent;

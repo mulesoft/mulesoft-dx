@@ -25,6 +25,7 @@ function run(pomText, target = '4.9.22') {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+const inserted = (log) => log.filter((e) => e.changes?.[0]?.includes('(inserted)'));
 const count = (s, re) => (s.match(re) || []).length;
 
 test('inserts runtimeVersion into every munit block: pluginManagement + two profiles', () => {
@@ -41,7 +42,7 @@ test('inserts runtimeVersion into every munit block: pluginManagement + two prof
   for (const m of out.matchAll(/<plugin>[\s\S]*?<\/plugin>/g)) assert.match(m[0], /<runtimeVersion>/);
   assert.equal(count(out, /<configuration>/g), 3);
   // one log entry per block
-  assert.equal(log.filter((e) => e.status === 'applied').length, 3);
+  assert.equal(inserted(log).length, 3);
 });
 
 test('adds to existing <configuration> in some blocks and creates it in others', () => {
@@ -169,6 +170,31 @@ test('one property referenced from several blocks is bumped and logged once', ()
 test('insert entries are logged in document order', () => {
   const pom = POM(`<build><plugins>${PLUGIN()}${PLUGIN()}${PLUGIN()}</plugins></build>`);
   const { log } = run(pom);
-  const labels = log.filter((e) => e.status === 'applied').map((e) => e.changes[0].match(/\[block (\d) of 3\]/)[1]);
+  const labels = inserted(log).map((e) => e.changes[0].match(/\[block (\d) of 3\]/)[1]);
   assert.deepEqual(labels, ['1', '2', '3']);
+});
+
+test('bumps app.runtime in the same run that inserts the reference', () => {
+  const { out, log } = run(POM(`<build><plugins>${PLUGIN()}</plugins></build>`));
+  assert.match(out, /<app\.runtime>4\.9\.22<\/app\.runtime>/);
+  assert.ok(log.some((e) => e.changes?.[0]?.startsWith('app.runtime=4.9.22')));
+  assert.deepEqual(run(out).log.filter((e) => e.status === 'applied'), []);
+});
+
+test('fills an empty <runtimeVersion> instead of adding a duplicate', () => {
+  for (const empty of ['<runtimeVersion></runtimeVersion>', '<runtimeVersion/>', '<runtimeVersion> </runtimeVersion>']) {
+    const { out } = run(POM(`<build><plugins>${PLUGIN(`<configuration>${empty}</configuration>`)}</plugins></build>`));
+    assert.equal(count(out, /<runtimeVersion/g), 1, empty);
+    assert.ok(out.includes(RV), empty);
+  }
+});
+
+test('single-line plugin gets a compact <configuration>', () => {
+  const { out } = run(POM(`<build><plugins>${PLUGIN()}</plugins></build>`));
+  assert.ok(out.includes(`<configuration>${RV}</configuration></plugin>`));
+});
+
+test('single-line <configuration> content stays on its line', () => {
+  const { out } = run(POM(`<build><plugins>${PLUGIN('<configuration><environmentVariables/></configuration>')}</plugins></build>`));
+  assert.ok(out.includes(`<configuration>${RV}<environmentVariables/></configuration>`));
 });

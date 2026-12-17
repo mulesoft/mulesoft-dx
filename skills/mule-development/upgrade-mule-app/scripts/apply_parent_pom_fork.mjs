@@ -35,7 +35,9 @@
 //                    puts the app's <parent> block back from its backup — but only
 //                    after checking that backup exists: if parent-fork/ exists and the
 //                    app-POM backup is missing it exits 1 and deletes NOTHING. Direct
-//                    mode restores every ancestor from tmp/pom-backups/. With no mode
+//                    mode restores every ancestor from tmp/pom-backups/ — but refuses (exit 1,
+//                    nothing written) a POM that changed since the edit phase wrote it, or
+//                    whose snapshot has no valid manifest entry. With no mode
 //                    (no --mode, no .parentPom.mode) and nothing to undo (no
 //                    parent-fork/, no ancestor snapshots) it is a no-op, exit 0 — so
 //                    the give-up can run it for any app; with something present and no
@@ -240,12 +242,36 @@ function declaredPluginDeps(project) {
   return out;
 }
 
-// Snapshot directory + per-POM key. A base64url(absolute-pomPath) key is
-// collision-free, so the snapshot set can be listed and decoded back to the POM
-// paths it covers (rollback relies on that).
+// Snapshot directory + per-POM key. A snapshot is named sha256(absolute-pomPath) hex +
+// '.pom' — fixed length, so any POM path fits a filename (an encoding of the path itself
+// overruns the 255-byte limit on deep trees). manifest.json next to the snapshots maps each
+// snapshot name back to the POM path it covers (rollback relies on that) and, in direct
+// mode, to the sha256 the POM had right after the edit phase wrote it (`editedSha256`) —
+// rollback restores a snapshot only over a POM that still has that hash. tmp/ is just
+// files in the project, so a missing / corrupt entry is never trusted: rollback refuses it.
 const backupDir = path.join(projectDir, 'tmp', 'pom-backups');
+const manifestFile = path.join(backupDir, 'manifest.json');
+const backupName = (pomPath) => createHash('sha256').update(pomPath).digest('hex') + '.pom';
 function backupFileFor(pomPath) {
-  return path.join(backupDir, Buffer.from(pomPath).toString('base64url') + '.pom');
+  return path.join(backupDir, backupName(pomPath));
+}
+
+/** { <snapshot name>: { pomPath, editedSha256 } }; {} when the manifest is missing or corrupt. */
+function readManifest() {
+  const m = readJsonOrNull(manifestFile);
+  return m && typeof m === 'object' && !Array.isArray(m) ? m : {};
+}
+
+function writeManifest(manifest) {
+  mkdirp(backupDir);
+  writeJson(manifestFile, manifest);
+}
+
+/** The manifest entry for snapshot `name`, or null unless it is well-formed and really
+ *  belongs to that name (name === backupName(pomPath)). */
+function manifestEntry(manifest, name) {
+  const e = manifest[name];
+  return e && typeof e.pomPath === 'string' && backupName(e.pomPath) === name ? e : null;
 }
 
 /** Snapshot a POM to tmp/pom-backups/ BEFORE its first write, CREATE-IF-ABSENT: an
@@ -254,13 +280,39 @@ function backupFileFor(pomPath) {
  *  mutate (direct mode: the owning ancestors; fork mode: the app's own pom.xml, for
  *  its <parent> block), so the snapshot set can never drift from the written set. A
  *  Step-16 build give-up restores from it (--phase=rollback). Returns true when a new
- *  snapshot was taken. */
-function snapshotPom(pomPath) {
-  const dest = backupFileFor(pomPath);
-  if (isFile(dest)) return false; // already snapshotted — keep the pristine copy
+ *  snapshot was taken.
+ *  Direct mode only: tmp/ survives an abandoned run, so a leftover snapshot may predate
+ *  a change to the shared POM (git pull, a teammate's commit). It is kept only while the
+ *  live POM still equals it or equals what the edit phase last wrote; otherwise it is
+ *  stale and is replaced by a fresh snapshot (with a warning), so verify and rollback
+ *  work from the current baseline. */
+function snapshotPom(pomPath, { direct = false } = {}) {
+  const name = backupName(pomPath);
+  const dest = path.join(backupDir, name);
+  const manifest = readManifest();
+  const entry = manifestEntry(manifest, name);
+  if (isFile(dest)) {
+    if (!direct) return false; // already snapshotted — keep the pristine copy
+    const live = sha256(pomPath);
+    if (live === sha256(dest) || (entry && live === entry.editedSha256)) {
+      if (!entry) { manifest[name] = { pomPath, editedSha256: null }; writeManifest(manifest); }
+      return false;
+    }
+    result.warnings.push(`${pomPath} changed since its snapshot in ${path.relative(projectDir, backupDir)}/ was taken (and is not what a previous edit run wrote) — the old snapshot was stale, so a fresh one of the current file replaces it.`);
+  }
   mkdirp(backupDir);
   fs.copyFileSync(pomPath, dest);
+  manifest[name] = { pomPath, editedSha256: null };
+  writeManifest(manifest);
   return true;
+}
+
+/** Direct mode: record the sha256 each POM has now, right after the edit phase wrote it.
+ *  Rollback restores a snapshot only over a POM that still has this hash. */
+function recordEditedHashes(pomPaths) {
+  const manifest = readManifest();
+  for (const pomPath of pomPaths) manifest[backupName(pomPath)] = { pomPath, editedSha256: sha256(pomPath) };
+  writeManifest(manifest);
 }
 
 /** The local ancestor chain (nearest first) of `startProject`/`startPath`, read from
@@ -345,6 +397,17 @@ const result = {
   warnings: [],
 };
 
+// Write the full result JSON to tmp/; a failure is reported on stdout, never thrown.
+function saveResult() {
+  try {
+    mkdirp(path.dirname(resultFile));
+    writeJson(resultFile, result);
+    stdout.write(`Saved to ${resultFile}\n`);
+  } catch (e) {
+    stdout.write(`⚠️  Failed to write ${resultFile}: ${e.message}\n`);
+  }
+}
+
 // Write the full result to tmp/ and print a short summary to stdout (never the blob).
 function emit() {
   const dry = dryRun ? ' (dry-run)' : '';
@@ -376,13 +439,7 @@ function emit() {
   for (const c of [...result.preflight.checks, ...result.verify.checks]) {
     if (!c.ok && c.message) stderr.write(`❌ ${c.message}\n`);
   }
-  try {
-    mkdirp(path.dirname(resultFile));
-    writeJson(resultFile, result);
-    stdout.write(`Saved to ${resultFile}\n`);
-  } catch (e) {
-    stdout.write(`⚠️  Failed to write ${resultFile}: ${e.message}\n`);
-  }
+  saveResult();
 }
 
 function failPreflight(kind, message, extra = {}) {
@@ -399,12 +456,11 @@ function failVerify(kind, message, extra = {}) {
 if (phase === 'rollback') {
   // Ancestor snapshots (direct mode's restore set): every snapshot except the app's own.
   // No filename filter: <relativePath> may name any *.xml file (e.g. shared-parent.xml), and
-  // the edit phase snapshots whatever it edits.
+  // the edit phase snapshots whatever it edits. Which POM a snapshot covers comes only from
+  // the manifest (resolved below), never from its name.
+  const appBackupName = backupName(childPomPath);
   const ancestorSnapshots = isDir(backupDir)
-    ? fs.readdirSync(backupDir).filter((n) => n.endsWith('.pom')).sort().filter((f) => {
-        const pomPath = Buffer.from(f.slice(0, -'.pom'.length), 'base64url').toString();
-        return pomPath !== childPomPath;
-      })
+    ? fs.readdirSync(backupDir).filter((n) => n.endsWith('.pom') && n !== appBackupName).sort()
     : [];
   if (mode === null) {
     // No mode recorded: either this app never had a parent-POM step (nothing to undo —
@@ -413,7 +469,7 @@ if (phase === 'rollback') {
     if (!fs.existsSync(forkDir) && ancestorSnapshots.length === 0) {
       result.warnings.push('Nothing to roll back: no parent-POM mode recorded, no parent-fork/ directory and no ancestor snapshots.');
       stdout.write('ℹ️  rollback: nothing to roll back — no parent-POM change was made.\n');
-      try { mkdirp(path.dirname(resultFile)); writeJson(resultFile, result); stdout.write(`Saved to ${resultFile}\n`); } catch (e) { stdout.write(`⚠️  Failed to write ${resultFile}: ${e.message}\n`); }
+      saveResult();
       exit(0);
     }
     stderr.write(`❌ rollback needs the parent-POM mode: pass --mode=fork|direct or set .parentPom.mode in ${upgradeTargetsFile}\n`);
@@ -427,10 +483,10 @@ if (phase === 'rollback') {
       // it pointing at a POM that no longer exists — so delete NOTHING.
       failVerify('rollback', `${FORK_DIR_NAME}/ exists but there is no backup of the app's pom.xml in ${path.relative(projectDir, backupDir)}/ to restore its <parent> from — nothing was deleted. Repoint the app's <parent> at the original parent POM by hand, then remove ${FORK_DIR_NAME}/.`);
       stderr.write(`❌ ${result.verify.checks[0].message}\n`);
-      try { mkdirp(path.dirname(resultFile)); writeJson(resultFile, result); stdout.write(`Saved to ${resultFile}\n`); } catch (e) { stdout.write(`⚠️  Failed to write ${resultFile}: ${e.message}\n`); }
+      saveResult();
       exit(1);
     }
-    if (isDir(forkDir) || fs.existsSync(forkDir)) {
+    if (fs.existsSync(forkDir)) {
       fs.rmSync(forkDir, { recursive: true, force: true });
       log.push({ file: forkDir, status: 'ok', removed: `${FORK_DIR_NAME}/` });
     }
@@ -446,20 +502,43 @@ if (phase === 'rollback') {
       result.warnings.push('Nothing to roll back: no parent-fork/ directory and no app-POM backup.');
     }
   } else {
-    // A snapshot filename encodes the path to overwrite, and tmp/ is just files in the project —
-    // so only restore into a POM that is still part of THIS app's parent chain (direct mode never
-    // repoints the app's <parent>, so the chain is the one the edit phase walked) and is an *.xml
-    // file. Anything else is refused, not silently skipped: the rollback did not fully happen.
+    // The manifest names the path to overwrite, and tmp/ is just files in the project — so only
+    // restore into a POM that is still part of THIS app's parent chain (direct mode never
+    // repoints the app's <parent>, so the chain is the one the edit phase walked), is an *.xml
+    // file, and still has the hash the edit phase left it with (otherwise it changed since — a
+    // pull, a teammate's commit — and the snapshot would overwrite newer content). Anything else
+    // is refused, not silently skipped: the rollback did not fully happen. A snapshot with no
+    // valid manifest entry is refused too.
     let liveChain = new Set();
     try { liveChain = new Set(walkChain(readPomProject(childPomPath), childPomPath).map((a) => a.pomPath)); } catch { /* unreadable app POM: nothing is in the chain, so nothing is restored */ }
+    const manifest = readManifest();
     for (const f of ancestorSnapshots) {
-      const pomPath = Buffer.from(f.slice(0, -'.pom'.length), 'base64url').toString();
+      const snapshot = path.join(backupDir, f);
+      const entry = manifestEntry(manifest, f);
+      if (!entry) {
+        failVerify('rollback', `refused to restore snapshot ${f}: it has no valid entry in ${path.relative(projectDir, manifestFile)} naming the POM it covers — nothing was written.`);
+        continue;
+      }
+      const pomPath = entry.pomPath;
       if (!liveChain.has(pomPath) || !pomPath.endsWith('.xml')) {
         failVerify('rollback', `refused to restore ${pomPath}: it is not an *.xml POM in this app's parent chain (snapshot ${f}) — nothing was written there.`);
         continue;
       }
+      let live = null;
+      try { live = sha256(pomPath); } catch { /* reported below */ }
+      let snap = null;
+      try { snap = sha256(snapshot); } catch { /* reported below */ }
+      if (snap === null) {
+        failVerify('rollback', `refused to restore ${pomPath}: its snapshot ${snapshot} is not readable — nothing was written there.`);
+        continue;
+      }
+      // Equal to the snapshot (the edit never wrote it, or it was reverted): restoring is a no-op.
+      if (live === null || (live !== snap && live !== entry.editedSha256)) {
+        failVerify('rollback', `refused to restore ${pomPath}: it changed since the skill edited it, so restoring the snapshot would overwrite newer content — nothing was written there. Review the file and, if the snapshot is still what you want, restore it by hand from ${snapshot}.`);
+        continue;
+      }
       try {
-        fs.copyFileSync(path.join(backupDir, f), pomPath);
+        fs.copyFileSync(snapshot, pomPath);
         log.push({ file: pomPath, status: 'ok', restored: 'pristine snapshot' });
         result.backedUp.push(pomPath);
       } catch (e) {
@@ -473,7 +552,7 @@ if (phase === 'rollback') {
   stdout.write(`${result.verify.ok ? '✅' : '❌'} rollback [${mode}]: ${log.filter((e) => e.status === 'ok').length} change(s)\n`);
   for (const w of result.warnings) stdout.write(`   ⚠️  ${w}\n`);
   for (const c of result.verify.checks) if (!c.ok && c.message) stderr.write(`❌ ${c.message}\n`);
-  try { mkdirp(path.dirname(resultFile)); writeJson(resultFile, result); stdout.write(`Saved to ${resultFile}\n`); } catch (e) { stdout.write(`⚠️  Failed to write ${resultFile}: ${e.message}\n`); }
+  saveResult();
   exit(result.verify.ok ? 0 : 1);
 }
 
@@ -914,9 +993,15 @@ if (phase === 'edit') {
   if (mode === 'direct') {
     // Snapshot every owner POM pristine BEFORE the first write (create-if-absent).
     for (const i of [...ownerIdx].sort((a, b) => b - a)) {
-      if (snapshotPom(chain[i].pomPath)) result.backedUp.push(chain[i].pomPath);
+      if (snapshotPom(chain[i].pomPath, { direct: true })) result.backedUp.push(chain[i].pomPath);
     }
-    applyConnectorEdits((i) => chain[i].pomPath);
+    // Record the post-edit hashes even when an edit throws part-way, so rollback can still
+    // tell "the skill's partial write" from "someone else changed the file".
+    try {
+      applyConnectorEdits((i) => chain[i].pomPath);
+    } finally {
+      recordEditedHashes([...ownerIdx].map((i) => chain[i].pomPath));
+    }
     // Name only the POMs the edit really wrote (an owner that merely declares a dependency
     // whose version a POM above it manages is snapshotted but untouched), and leave the
     // consented higher POMs to their own, stronger warning below.

@@ -142,6 +142,25 @@ function treeOf(dir, base = dir) {
 
 const rel = (p) => p; // readability marker for relativePath literals
 
+// Direct-mode snapshots: tmp/pom-backups/<sha256(absolute POM path)>.pom + manifest.json
+// ({ <snapshot name>: { pomPath, editedSha256 } }).
+const snapName = (pomPath) => `${sha(pomPath)}.pom`;
+const backupsDir = (app) => join(app, 'tmp', 'pom-backups');
+const manifestOf = (app) => JSON.parse(readFileSync(join(backupsDir(app), 'manifest.json'), 'utf8'));
+/** Plant a snapshot of `target` (any path) the way the edit phase would, optionally with a manifest entry. */
+function plantSnapshot(app, target, { entry = true, name = snapName(target) } = {}) {
+  mkdirSync(backupsDir(app), { recursive: true });
+  writeFileSync(join(backupsDir(app), name), 'PLANTED');
+  if (entry) {
+    const file = join(backupsDir(app), 'manifest.json');
+    const m = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    // editedSha256 = the target's live hash, so the hash guard would let the restore through: only the chain/.xml guard can stop it.
+    m[name] = { pomPath: target, editedSha256: existsSync(target) ? sha(readFileSync(target, 'utf8')) : sha('PLANTED') };
+    writeFileSync(file, JSON.stringify(m));
+  }
+  return name;
+}
+
 /** Standard single-parent layout: ws/common-parent + ws/apps/<name>. */
 function singleParent(ws, { parentVersion: pv = '1.0.0', managed = [dep('mule-http-connector', '1.9.0')], props, parentExtra } = {}) {
   ws.write('common-parent/pom.xml', pom({ artifactId: 'common-parent', version: pv, packaging: 'pom', props, managed, ...parentExtra }));
@@ -908,8 +927,9 @@ test('direct mode: connector edited in place, ancestor <version> and the app <pa
     assert.equal(ws.read('apps/appA/pom.xml'), appBefore);
     assert.equal(existsSync(ws.path('apps/appA/parent-fork')), false);
     assert.equal(r.json.backedUp.length, 1);
-    const backups = readdirSync(join(app, 'tmp', 'pom-backups'));
+    const backups = readdirSync(join(app, 'tmp', 'pom-backups')).filter((n) => n.endsWith('.pom'));
     assert.equal(backups.length, 1);
+    assert.equal(backups[0], snapName(ws.path('common-parent/pom.xml')), 'snapshot is named by sha256 of the POM path');
     assert.equal(readFileSync(join(app, 'tmp', 'pom-backups', backups[0]), 'utf8'), parentBefore);
     assert.ok(r.json.warnings.some((w) => /IN PLACE/.test(w) && /other apps/.test(w)));
     const v = fork(app, '--phase=verify', D);
@@ -1219,7 +1239,7 @@ test('direct rollback restores an ancestor whose file is not named pom.xml (<rel
   });
 });
 
-test('direct rollback refuses a snapshot whose decoded path is not in the app\'s parent chain (or not *.xml), and still restores the real ancestor', () => {
+test('direct rollback refuses a snapshot whose manifest path is not in the app\'s parent chain (or not *.xml), and still restores the real ancestor', () => {
   withWorkspace((ws) => {
     const { addApp } = singleParent(ws);
     const app = addApp('appA');
@@ -1228,22 +1248,143 @@ test('direct rollback refuses a snapshot whose decoded path is not in the app\'s
     assert.equal(fork(app, D).status, 0);
     assert.notEqual(ws.read('common-parent/pom.xml'), parentBefore);
 
-    // Planted snapshots: an unrelated XML file, and a non-XML file that IS next to the chain.
+    // Planted snapshots (with manifest entries): an unrelated XML file, and a non-XML file that IS next to the chain.
     ws.write('victim/important.xml', 'ORIGINAL VICTIM');
     ws.write('victim/notes.txt', 'ORIGINAL NOTES');
-    const plant = (target) => writeFileSync(join(app, 'tmp', 'pom-backups', `${Buffer.from(target).toString('base64url')}.pom`), 'PLANTED');
-    plant(ws.path('victim/important.xml'));
-    plant(ws.path('victim/notes.txt'));
+    plantSnapshot(app, ws.path('victim/important.xml'));
+    plantSnapshot(app, ws.path('victim/notes.txt'));
 
     const r = fork(app, '--phase=rollback', D);
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.equal(ws.read('victim/important.xml'), 'ORIGINAL VICTIM');
     assert.equal(ws.read('victim/notes.txt'), 'ORIGINAL NOTES');
-    assert.match(r.stderr, /refused to restore .*important\.xml/);
-    assert.match(r.stderr, /refused to restore .*notes\.txt/);
+    assert.match(r.stderr, /refused to restore .*important\.xml: it is not an \*\.xml POM in this app's parent chain/);
+    assert.match(r.stderr, /refused to restore .*notes\.txt: it is not an \*\.xml POM in this app's parent chain/);
     assert.equal(r.json.verify.ok, false);
     // The legitimate ancestor snapshot is still restored.
     assert.equal(ws.read('common-parent/pom.xml'), parentBefore);
+  });
+});
+
+// ---- 12b. snapshot manifest safety, staleness, filename length ------------------
+
+test('direct rollback refuses a snapshot with no manifest entry, a corrupt manifest, and an entry filed under the wrong name — nothing is written', () => {
+  withWorkspace((ws) => {
+    const { addApp } = singleParent(ws);
+    const app = addApp('appA');
+    prepare(app, { http: '1.10.0' });
+    const parentBefore = ws.read('common-parent/pom.xml');
+    assert.equal(fork(app, D).status, 0);
+    const edited = ws.read('common-parent/pom.xml');
+    assert.notEqual(edited, parentBefore);
+    const manifestFile = join(backupsDir(app), 'manifest.json');
+    const good = readFileSync(manifestFile, 'utf8');
+    const parentName = snapName(ws.path('common-parent/pom.xml'));
+
+    // (a) the real ancestor's snapshot, manifest gone
+    rmSync(manifestFile);
+    let r = fork(app, '--phase=rollback', D);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, new RegExp(`refused to restore snapshot ${parentName.replace('.', '\\.')}.*no valid entry`));
+    assert.equal(ws.read('common-parent/pom.xml'), edited);
+
+    // (b) corrupt manifest
+    writeFileSync(manifestFile, '{ not json');
+    r = fork(app, '--phase=rollback', D);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(ws.read('common-parent/pom.xml'), edited);
+
+    // (c) a manifest entry for the chain POM filed under a name that is not the hash of its path
+    const m = JSON.parse(good);
+    writeFileSync(manifestFile, JSON.stringify({ [parentName]: { pomPath: ws.path('common-parent/pom.xml'), editedSha256: sha(edited) }, ['0'.repeat(64) + '.pom']: m[parentName] }));
+    writeFileSync(join(backupsDir(app), '0'.repeat(64) + '.pom'), 'PLANTED');
+    r = fork(app, '--phase=rollback', D);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /refused to restore snapshot 0{64}\.pom/);
+    assert.equal(ws.read('common-parent/pom.xml'), parentBefore, 'the correctly named entry still restores the real ancestor');
+    assert.equal(readFileSync(join(backupsDir(app), '0'.repeat(64) + '.pom'), 'utf8'), 'PLANTED');
+  });
+});
+
+test('direct rollback refuses a shared parent that changed since the skill edited it (e.g. a git pull): exit 1, file untouched, says why', () => {
+  withWorkspace((ws) => {
+    const { addApp } = singleParent(ws);
+    const app = addApp('appA');
+    prepare(app, { http: '1.10.0' });
+    assert.equal(fork(app, D).status, 0);
+    const pulled = ws.read('common-parent/pom.xml').replace('</project>', '  <!-- pulled from origin -->\n</project>');
+    ws.write('common-parent/pom.xml', pulled);
+    const r = fork(app, '--phase=rollback', D);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(ws.read('common-parent/pom.xml'), pulled);
+    assert.match(r.stderr, /refused to restore .*common-parent.*pom\.xml: it changed since the skill edited it/);
+    assert.ok(r.stderr.includes(join(backupsDir(app), snapName(ws.path('common-parent/pom.xml')))), 'names the snapshot to restore by hand');
+    assert.equal(r.json.verify.ok, false);
+  });
+});
+
+test('direct: an edit re-run keeps the pristine baseline, so rollback after two edit runs restores the original byte-for-byte', () => {
+  withWorkspace((ws) => {
+    const { addApp } = singleParent(ws);
+    const app = addApp('appA');
+    prepare(app, { http: '1.10.0' });
+    const parentBefore = ws.read('common-parent/pom.xml');
+    assert.equal(fork(app, D).status, 0);
+    const again = fork(app, D);
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.json.backedUp, [], 'no new snapshot on the re-run');
+    assert.ok(!again.json.warnings.some((w) => /stale/.test(w)));
+    const r = fork(app, '--phase=rollback', D);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(ws.read('common-parent/pom.xml'), parentBefore);
+  });
+});
+
+test('direct edit over a leftover snapshot of a parent that has since changed: takes a fresh snapshot, warns, and rollback restores the CURRENT pre-edit content', () => {
+  withWorkspace((ws) => {
+    const { addApp } = singleParent(ws);
+    const app = addApp('appA');
+    prepare(app, { http: '1.10.0' });
+    const original = ws.read('common-parent/pom.xml');
+    assert.equal(fork(app, D).status, 0); // abandoned run: snapshot of `original` survives in tmp/
+    // The shared parent moves on (pull): different content, connector still at the old version.
+    const pulled = original.replace('</project>', '  <!-- teammate commit -->\n</project>');
+    ws.write('common-parent/pom.xml', pulled);
+    const e = fork(app, D);
+    assert.equal(e.status, 0, e.stdout + e.stderr);
+    assert.deepEqual(e.json.backedUp, [ws.path('common-parent/pom.xml')]);
+    assert.ok(e.json.warnings.some((w) => /stale/.test(w) && w.includes(ws.path('common-parent/pom.xml'))));
+    assert.equal(readFileSync(join(backupsDir(app), snapName(ws.path('common-parent/pom.xml'))), 'utf8'), pulled);
+    assert.equal(depVersion(ws.read('common-parent/pom.xml'), 'mule-http-connector'), '1.10.0');
+    assert.equal(fork(app, '--phase=verify', D).status, 0);
+    const r = fork(app, '--phase=rollback', D);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(ws.read('common-parent/pom.xml'), pulled);
+    assert.notEqual(ws.read('common-parent/pom.xml'), original);
+  });
+});
+
+test('direct mode with a parent POM path far longer than a filename limit (>200 bytes): edit and rollback work, no ENAMETOOLONG', () => {
+  withWorkspace((ws) => {
+    const deep = ['a', 'b', 'c', 'd'].map((c) => c.repeat(60)).join('/');
+    ws.write(`${deep}/common-parent/pom.xml`, pom({ artifactId: 'common-parent', version: '1.0.0', packaging: 'pom', managed: [dep('mule-http-connector', '1.9.0')] }));
+    ws.write('apps/appA/pom.xml', pom({
+      artifactId: 'appA', packaging: 'mule-application',
+      parent: { artifactId: 'common-parent', version: '1.0.0', relativePath: `../../${deep}/common-parent/pom.xml` },
+      deps: [dep('mule-http-connector')],
+    }));
+    const app = ws.path('apps/appA');
+    const parentFile = ws.path(deep, 'common-parent/pom.xml');
+    assert.ok(Buffer.byteLength(parentFile) > 200, `path is ${Buffer.byteLength(parentFile)} bytes`);
+    prepare(app, { http: '1.10.0' });
+    const before = readFileSync(parentFile, 'utf8');
+    const e = fork(app, D);
+    assert.equal(e.status, 0, e.stdout + e.stderr);
+    assert.doesNotMatch(e.stderr + e.stdout, /ENAMETOOLONG/);
+    assert.equal(depVersion(readFileSync(parentFile, 'utf8'), 'mule-http-connector'), '1.10.0');
+    const r = fork(app, '--phase=rollback', D);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(readFileSync(parentFile, 'utf8'), before);
   });
 });
 

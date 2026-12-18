@@ -7,7 +7,7 @@
 # Part of build-run-versionless-app skill.
 #
 # Make mule-maven-plugin resolvable by Maven (public Nexus release, or a local build), then pull the
-# build-time native tools (descriptor-gen, mule-ast) from public Nexus. Anonymous; idempotent.
+# build-time native tool (mule-ast) from public Nexus. Anonymous; idempotent.
 # Connectors and the switch validator are NOT fetched here: build.sh lets the plugin resolve them
 # (connectors from Anypoint Exchange, the validator from public Nexus).
 #
@@ -34,7 +34,11 @@ if [ -n "${MULE_MAVEN_PLUGIN_LOCAL_DIR:-}" ]; then
   # Unpublished plugin: build the plugin checkout and install it into ~/.m2.
   echo "    installing local plugin build from ${MULE_MAVEN_PLUGIN_LOCAL_DIR}"
   (cd "${MULE_MAVEN_PLUGIN_LOCAL_DIR}" && mvn -q -DskipTests install)
-  echo "    installed local build into ${PLUGIN_DST}"
+  # Report the version actually installed (a checkout is usually a -SNAPSHOT), not the default.
+  VERSION="$(cd "${MULE_MAVEN_PLUGIN_LOCAL_DIR}" && mvn -q help:evaluate -Dexpression=project.version -DforceStdout 2>/dev/null || true)"
+  VERSION="${VERSION:-unknown}"
+  echo "    installed local build ${VERSION} into ${PLUGIN_DST}"
+  echo "    (the app pom's mule-maven-plugin version must match; the switch writes 4.11.0-SNAPSHOT)"
 else
   case "${VERSION}" in
     *-SNAPSHOT)
@@ -75,24 +79,19 @@ echo "==> Resolving versionless-runtime-tools from public Nexus (anonymous)"
 "${RESOLVE}" ${RUNTIME_TOOLS_VERSION:+--version "${RUNTIME_TOOLS_VERSION}"} \
   --out-dir "${TOOLS_CACHE}"
 
-# Locate the two build-time binaries anywhere in the unpacked tree and make them executable
-# (a ZIP does not always preserve the exec bit).
-DGEN="$(find "${TOOLS_CACHE}" -type f -name descriptor-gen 2>/dev/null | head -1 || true)"
+# Locate the build-time binary anywhere in the unpacked tree and make it executable (a ZIP does not
+# always preserve the exec bit). The plugin runs only mule-ast: connector descriptors are staged from
+# each bundle and core is built into mule-ast, so descriptor-gen (still in the ZIP) is not used.
 MAST="$(find "${TOOLS_CACHE}" -type f -name mule-ast 2>/dev/null | head -1 || true)"
-if [ -z "${DGEN}" ] || [ -z "${MAST}" ]; then
-  echo "ERROR: the runtime-tools ZIP did not contain descriptor-gen and mule-ast." >&2
+if [ -z "${MAST}" ]; then
+  echo "ERROR: the runtime-tools ZIP did not contain mule-ast." >&2
   echo "       Unpacked under ${TOOLS_CACHE}. Check the classifier/version." >&2
   exit 1
 fi
-chmod +x "${DGEN}" "${MAST}" 2>/dev/null || true
+chmod +x "${MAST}" 2>/dev/null || true
 
-echo "==> Verifying the build binaries run on this host"
-# The plugin at 8b62aa54 never shells out to 'descriptor-gen core' (the runtime binaries own
-# the core model now), so the cheapest proof the binary is runnable on this OS/arch is --help.
-if ! "${DGEN}" --help >/dev/null 2>&1; then
-  echo "ERROR: '${DGEN}' failed to run on this host — likely an OS/arch mismatch." >&2
-  exit 1
-fi
+echo "==> Verifying the build binary runs on this host"
+# The cheapest proof a binary is runnable on this OS/arch is --help.
 if ! "${MAST}" --help >/dev/null 2>&1; then
   echo "ERROR: '${MAST}' failed to run on this host — likely an OS/arch mismatch." >&2
   exit 1
@@ -105,6 +104,5 @@ command -v java >/dev/null 2>&1 || { echo "ERROR: java not found on PATH (need J
 echo ""
 echo "Setup complete."
 echo "  plugin:         ~/.m2 (mule-maven-plugin ${VERSION})"
-echo "  descriptor-gen: ${DGEN}"
 echo "  mule-ast:       ${MAST}"
 echo "Next: scripts/build.sh <project-dir>"

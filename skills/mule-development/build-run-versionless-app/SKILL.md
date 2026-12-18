@@ -3,11 +3,11 @@ name: build-run-versionless-app
 description: >
   Build a versionless Mule application to a deployable jar and run it on the
   versionless runtime — no IDE, no platform connection. Nothing is vendored: the
-  build tools (descriptor-gen, mule-ast) come from public Nexus (internal Nexus as
-  fallback), the plugin and the switch validator from public Nexus, and the connector bundles from
-  Anypoint Exchange, so `mvn package` gates
-  switchability, generates connector schemas + the artifact AST, and the runtime
-  deploys and serves the flows over HTTP. TRIGGER when: user asks to "build/package
+  build tool (mule-ast) comes from public Nexus, the
+  plugin and the switch validator from public Nexus, and the connector bundles (with
+  their pre-generated descriptors) from Anypoint Exchange, so `mvn package` gates
+  switchability, stages the connector descriptors, generates the artifact AST, and the
+  runtime deploys and serves the flows over HTTP. TRIGGER when: user asks to "build/package
   a versionless Mule app", "run/deploy a versionless app", "test the versionless
   build end-to-end", "generate the artifact.ast", or "start the versionless
   runtime". DO NOT TRIGGER when: the user wants to convert a classic app to
@@ -16,12 +16,10 @@ description: >
   (skill build-mule-integration).
 license: Apache-2.0
 compatibility: >
-  Requires JDK 17 and Maven 3.8+, access to Anypoint Exchange (connectors), and,
-  for the build tools only when public Nexus has no release, the Salesforce VPN with
-  Nexus credentials (NEXUS_USERNAME / NEXUS_PASSWORD or a ~/.netrc entry). The build
-  tools are pulled for THIS host's classifier (darwin/linux × arm64/amd64);
-  Windows is not served. Deploy/run (mule-server) is a linux-amd64 concern —
-  see "The 'until the build' boundary".
+  Requires JDK 17 and Maven 3.8+, and anonymous access to public Nexus and Anypoint Exchange
+  (no credentials). The build tools are pulled for THIS host's classifier (darwin/linux × arm64/amd64);
+  Windows is not served. Deploy/run (mule-server) needs a runtime-tools classifier
+  that ships it (linux-amd64, darwin-arm64) — see "The 'until the build' boundary".
 allowed-tools: Bash Read Write Edit AskUserQuestion
 metadata:
   author: mule-dx-tooling
@@ -39,8 +37,8 @@ A versionless app declares its connectors in `project-manifest.json` — each as
 versionless groupId, version-free — not the app's own Maven coordinate in
 `pom.xml`) — and uses `<packaging>mule-application-versionless</packaging>`.
 Building one is not a plain `mvn package`: the build first gates the app's
-switchability with the versionless validator, then shells out to two native
-binaries and resolves connector schemas from a Maven repository, and the result
+switchability with the versionless validator, then stages connector schemas from a
+Maven repository and shells out to the native `mule-ast` binary, and the result
 runs on a native runtime, not the JVM Mule runtime.
 
 **Nothing but scripts is checked into this skill.** Each
@@ -51,7 +49,12 @@ artifact comes from the registry that publishes it, at setup/build time:
 | `mule-maven-plugin` release | public MuleSoft Nexus (releases) |
 | switch **validator** jar (`versionless-validator`) | public MuleSoft Nexus (releases) |
 | connector **bundles** | Anypoint **Exchange** — by default the **qax** facade, newest **SNAPSHOT**, resolved by the `groupId:artifactId` in `project-manifest.json` (no version pinned), anonymously |
-| build tools (`descriptor-gen`, `mule-ast`) | public MuleSoft Nexus (releases) first; if no release is published, the internal Nexus snapshot (`versionless-runtime-tools`) |
+| build tool (`mule-ast`) | public MuleSoft Nexus (releases), anonymously |
+
+Descriptors are **taken, not generated** (mule-maven-plugin PR #1107): each connector's
+`extension-model.json` + `dsl.json` + `schema.xsd` are staged verbatim from its Exchange bundle, and a
+bundle missing one fails the build. Mule Core is **not staged**: `mule-ast` and the switch validator
+carry the built-in core model. `descriptor-gen` is no longer used.
 
 Vendoring the native tools or connector zips would ship stale, platform-locked blobs. The
 versionless build path needs `mule-maven-plugin` 4.11.0 (mule-maven-plugin PR #1107); until it is
@@ -66,7 +69,7 @@ released to public Nexus, install a local build with `MULE_MAVEN_PLUGIN_LOCAL_DI
 - "Test the versionless build end-to-end" or "generate the artifact.ast"
 - "Start the versionless runtime server"
 
-**Trigger keywords:** versionless · build · package · artifact.ast · deploy · run · mule-server · descriptor-gen · mule-ast.
+**Trigger keywords:** versionless · build · package · artifact.ast · deploy · run · mule-server · mule-ast.
 
 **Do NOT use this skill when:** the user wants to **convert** a classic app to
 versionless → **skill switch-classic-mule-to-versionless**; upgrade connector or
@@ -77,15 +80,14 @@ integration → **skill build-mule-integration**.
 
 This skill's **build** path — `setup.sh` → `build.sh` — runs on any supported
 host (darwin or linux, arm64 or amd64), because the per-host `versionless-runtime-tools`
-ZIP carries the two **build** binaries (`descriptor-gen`, `mule-ast`).
+ZIP carries the **build** binary (`mule-ast`).
 
 Its **deploy/run** path — `deploy-run.sh` — needs `mule-server` **and** the native
-runtime connector libraries, which ship **only in the linux-amd64 host-lane ZIP**.
-So deploy/run is a **linux-amd64** concern. On a darwin host it is out of scope:
+runtime connector libraries. Since runtime-tools 0.1.1 they ship in the **linux-amd64**
+and **darwin-arm64** ZIPs (`bin/mule-server`, `connectors/`). On another classifier
 `deploy-run.sh start` fails fast with a clear message. A handover to "test until
-the build" therefore stops at a green `build.sh` and a jar containing
-`artifact.ast`; Steps 3–4 below are for whoever runs on linux-amd64 (or a locally
-built runtime).
+the build" stops at a green `build.sh` and a jar containing `artifact.ast`; Steps 3–4
+below need one of those two hosts (or a locally built runtime).
 
 ## What this skill does
 
@@ -95,23 +97,24 @@ Given a versionless Mule project root (a `pom.xml` with
 1. **Sets up** the toolchain once: makes `mule-maven-plugin` resolvable in `~/.m2`
    (public Nexus for a release, or a local plugin build), then pulls the
    `versionless-runtime-tools` ZIP for THIS host's classifier from Nexus and
-   caches `descriptor-gen` + `mule-ast` under `XDG_CACHE_HOME`.
+   caches `mule-ast` under `XDG_CACHE_HOME`.
 2. **Builds** the app with `mvn package`. The plugin first runs the switch
    validator at the `validate` phase — resolving the `versionless-validator` jar
    **by GAV from public Nexus** — and **fails the build** if the app cannot switch to a
-   versionless runtime; on a clean app it then drives `descriptor-gen` (each
-   connector's `dsl.json` + `schema.xsd`) and `mule-ast` (the app's flow XML →
-   `META-INF/mule-artifact/artifact.ast`), with each connector's
-   `extension-model.json` resolved **by Maven coordinate from Anypoint Exchange**. Output: a
+   versionless runtime; on a clean app it then stages each connector's
+   `extension-model.json` + `dsl.json` + `schema.xsd` verbatim from its bundle,
+   resolved **by Maven coordinate from Anypoint Exchange** (core is built into
+   `mule-ast`, so nothing is staged for it), and runs `mule-ast`
+   (the app's flow XML → `META-INF/mule-artifact/artifact.ast`). Output: a
    `*-mule-application-versionless.jar`.
-3. **(linux-amd64) Deploys and runs** the jar on `mule-server` from the host-lane
+3. **Deploys and runs** (linux-amd64, darwin-arm64) the jar on `mule-server` from the
    runtime-tools: the runtime reads only `META-INF/mule-artifact/artifact.ast`
    from the jar, `dlopen`s each connector the app's `project-manifest.json`
    declares, builds the flows, and registers one HTTP route per flow at
    `/<app>/<flow>`.
 
 The three phases correspond to the three scripts (`setup.sh`, `build.sh`,
-`deploy-run.sh`); `resolve-runtime-tools.sh` is the shared Nexus fetcher they call.
+`deploy-run.sh`); `resolve-runtime-tools.sh` is the Nexus fetcher they call.
 
 ## What's checked in vs. pulled from Nexus
 
@@ -121,9 +124,9 @@ The three phases correspond to the three scripts (`setup.sh`, `build.sh`,
 
 | GAV pulled from Nexus | What | Pulled by |
 | --- | --- | --- |
-| `org.mule.tools.versionless:versionless-runtime-tools` (classifier per platform) | `descriptor-gen` + `mule-ast` (build tools); `mule-server` + runtime connector libs on the linux-amd64 classifier only | `setup.sh` → `resolve-runtime-tools.sh` |
-| `org.mule.tools.versionless:versionless-validator` (public Nexus, default 0.1.0) | switch-validator fat jar (bakes its own connector `dsl`/`xsd`) | the plugin's `validate-switch` goal, by GAV, at the `validate` phase |
-| `org.mule.versionless.connectors:mule-<name>-connector` (Anypoint Exchange — default qax facade, classifier `connector-versionless`; no version pinned, newest `LATEST_SNAPSHOT`) | per-connector bundle (`extension-model.json` + `release-manifest.json`) | the plugin's `process-sources`, by `groupId:artifactId` |
+| `org.mule.tools.versionless:versionless-runtime-tools` (classifier per platform) | `mule-ast` (build tool; the ZIP also carries the unused `descriptor-gen`); `mule-server` + runtime connector libs on the linux-amd64 and darwin-arm64 classifiers | `setup.sh` → `resolve-runtime-tools.sh` |
+| `org.mule.tools.versionless:versionless-validator` (public Nexus, newest release by default) | switch-validator fat jar (bakes its own connector `dsl`/`xsd`) | the plugin's `validate-switch` goal, by GAV, at the `validate` phase |
+| `org.mule.versionless.connectors:mule-<name>-connector` (Anypoint Exchange — default qax facade, classifier `connector-versionless`; no version pinned, newest `LATEST_SNAPSHOT`) | per-connector bundle (`extension-model.json` + `dsl.json` + `schema.xsd`, with a `release-manifest.json`) | the plugin's `process-sources`, by Maven coordinate |
 
 ### Where the plugin comes from
 
@@ -149,6 +152,11 @@ It writes only under `~/.m2/repository/org/mule/tools/maven/` and is idempotent.
 > `MULE_MAVEN_PLUGIN_LOCAL_DIR` at that checkout. `mvn install` there installs `4.11.0-SNAPSHOT`,
 > which is the version the app pom pins.
 
+> The build-time switch gate is the plugin's `validate-switch` goal, which not every plugin build
+> has. `build.sh` prints `switch gate ran ✓` when it ran, and a WARNING when it did not (then
+> `-DswitchValidatorVersion` is ignored); in that case run **skill validate-versionless-switch**
+> on the classic app before switching.
+
 ## Prerequisites
 
 ```bash
@@ -164,26 +172,18 @@ Access:
   bundle and its `maven-metadata.xml` **anonymously** — no credentials needed. Only if you
   override `CONNECTOR_REPOSITORY_URL` with a *credentialed* repo do you need a `<server>` (id
   matching `CONNECTOR_REPOSITORY_IDS`) in your Maven `settings.xml`, passed via `MAVEN_SETTINGS`.
-- **Internal Nexus** (`setup.sh`, build tools only, used only when public Nexus has no `versionless-runtime-tools` release): the **Salesforce VPN** plus
-  `NEXUS_USERNAME` / `NEXUS_PASSWORD` exported (or a `~/.netrc` entry for
-  `nexus-proxy.repo.local.sfdc.net`). These are **local credentials** — never
-  commit, echo, or bake them into any file.
 
 Env overrides (all optional):
 
 - `RUNTIME_TOOLS_VERSION` — a released `versionless-runtime-tools` version to take from
-  public Nexus (default: the newest release). A `-SNAPSHOT` value skips public and uses the
-  internal Nexus.
-- `RUNTIME_TOOLS_INTERNAL_VERSION` — the snapshot used when public Nexus has no release
-  (snapshots have no "latest"). Browse the GAV dir under the internal Nexus snapshots repo
-  to find the current build.
-- `NEXUS_SNAPSHOTS_URL` — the internal snapshots repo base.
+  public Nexus (default: the newest release).
 - `RUNTIME_TOOLS_ZIP` — path to a locally built runtime-tools ZIP, to set up the
   build tools **offline** without touching Nexus.
 - `MULE_MAVEN_PLUGIN_VERSION` / `MULE_MAVEN_PLUGIN_LOCAL_DIR` — plugin version, or a
   plugin checkout to `mvn install` (see "Where the plugin comes from").
 - `VERSIONLESS_VALIDATOR_VERSION` / `VERSIONLESS_VALIDATOR_REPO` — validator release
-  (default 0.1.0) and repo (default public releases).
+  (default: the newest release, the same as the validate skill; 0.1.0 if Nexus is unreachable) and repo
+  (default public releases).
 - `CONNECTOR_REPOSITORY_URL` / `CONNECTOR_REPOSITORY_IDS` / `CONNECTOR_VERSION_STRATEGY` —
   connector source. **Default:** the qax Exchange facade
   (`https://maven.qax.anypoint.mulesoft.com/api/v3/maven`), id `versionless-connectors`,
@@ -197,16 +197,16 @@ Env overrides (all optional):
 
 ## Scripts
 
-Invoke them by the **absolute path** given in the "skill is now active" message —
+Invoke them by the **absolute path** under the skill's base directory (the "skill is now active" message in Cline/Vibes; "Base directory for this skill" in Claude Code) —
 do not construct relative `../scripts/...` paths (the working directory shifts
 between turns). Each script locates its assets relative to its own location, so
 they work from any CWD.
 
 | Script | Purpose |
 | --- | --- |
-| `scripts/setup.sh` | Make the plugin resolvable in `~/.m2` (public Nexus release, or a local build); pull `descriptor-gen` + `mule-ast` from Nexus and cache them; verify they run + the toolchain. Run once per machine. |
-| `scripts/build.sh <project-dir>` | `mvn clean package` driving the Nexus-pulled build tools; the plugin resolves the switch validator (public Nexus) + each connector (Exchange) by GAV. Runs the switch gate, then produces the versionless jar. |
-| `scripts/deploy-run.sh {start\|stop\|deploy <jar>\|run <app>/<flow> [body]\|list\|undeploy <app>}` | (linux-amd64) Drive the host-lane `mule-server`. |
+| `scripts/setup.sh` | Make the plugin resolvable in `~/.m2` (public Nexus release, or a local build); pull `mule-ast` from Nexus and cache it; verify it runs + the toolchain. Run once per machine. |
+| `scripts/build.sh <project-dir>` | `mvn clean package` driving the Nexus-pulled build tools; the plugin resolves the switch validator (newest public release unless pinned) + each connector (Exchange) by GAV. Runs the switch gate, then produces the versionless jar. |
+| `scripts/deploy-run.sh {start\|stop\|deploy <jar> [name]\|run <app>/<flow> [body]\|list\|undeploy <app>}` | (linux-amd64, darwin-arm64) Drive `mule-server`. |
 | `scripts/resolve-runtime-tools.sh` | Shared Nexus fetcher: picks this host's classifier, sha256-verifies, caches the ZIP, unpacks into `--out-dir`. Called by `setup.sh`; not run directly. |
 
 ## Workflow
@@ -244,11 +244,11 @@ they work from any CWD.
    this host` even when the connector is bundled. Keep the `artifactId` exactly as the
    switch wrote it.
 6. **Every request to the app port needs the app name header.** The runtime keeps
-   one route table per app. `deploy-run.sh deploy` sends `{"name","path"}` to
+   one route table per app. `deploy-run.sh deploy <jar> [name]` sends `{"name","path"}` to
    `POST /apps`. The name defaults to the jar's file stem, sanitized to 1–128
    characters of `A-Za-z0-9._-`. Pass a second argument to choose another name.
    Every request to port 8081 must then carry `x-muleversionless-appname: <name>`.
-   `deploy-run.sh run` adds it for you. For any other client, such as `curl`, add it
+   `deploy-run.sh run <name>/<flow>` adds it for you, taking the name from the first path segment (set `MULE_APP_NAME` when it is not — an HTTP listener path such as `x` or an APIkit route `api/books`). For any other client, such as `curl`, add it
    yourself. A missing, repeated, empty or non-ASCII header returns `400`. An
    unknown app returns `404`. The flow never sees the header. This needs a
    `mule-server` built from a ref that includes the header routing (mule-versionless
@@ -266,12 +266,11 @@ grep -m1 '<packaging>' <project-dir>/pom.xml   # expect mule-application-version
 If it is not versionless, stop (see Rule 1). Otherwise run setup (safe to repeat):
 
 ```bash
-# On the VPN, with NEXUS_USERNAME / NEXUS_PASSWORD exported (or ~/.netrc).
 <skill-dir>/scripts/setup.sh
 ```
 
 This installs the plugin and pulls + smoke-tests the build tools. If setup reports
-a 401 it is a Nexus-auth problem (VPN/creds); if it reports an unsupported platform
+a download error check network access; if it reports an unsupported platform
 or a binary that won't run, see [Unsupported platform](#unsupported-platform) — the
 build can't succeed otherwise.
 
@@ -290,6 +289,7 @@ Watch the Maven log for the markers — they confirm each stage fired, in order:
   [Troubleshooting](#troubleshooting)).
 - `Fetching connector '…' org.mule.versionless.connectors:…` — each declared
   connector resolved from Anypoint Exchange (default qax facade, newest snapshot).
+- `Connector '…' (…) staged extension-model.json + dsl.json + schema.xsd verbatim from the bundle.`
 - `'versionlessMode' enabled: … generating the AST via the mule-ast binary …`
 - `Generated artifact.ast at …/target/META-INF/mule-artifact/artifact.ast`
 - `Building zip: …-mule-application-versionless.jar`
@@ -299,9 +299,9 @@ On success the script prints the jar path and confirms
 the check fails, deploy will fail; see [Troubleshooting](#troubleshooting).
 
 **For the "until the build" handover, Step 2 is the finish line.** Steps 3–4 need
-the linux-amd64 host-lane runtime (see [the boundary](#the-until-the-build-boundary)).
+a host whose runtime-tools ship `mule-server` (see [the boundary](#the-until-the-build-boundary)).
 
-### Step 3: Start the runtime  *(linux-amd64)*
+### Step 3: Start the runtime  *(linux-amd64, darwin-arm64)*
 
 ```bash
 <skill-dir>/scripts/deploy-run.sh start
@@ -312,15 +312,16 @@ Starts `mule-server` in the background: **control** server on `127.0.0.1:9090`
 (flow traffic). If either port is taken, set `MULE_CONTROL_PORT` /
 `MULE_APP_PORT` (the script and server both honor them) and re-run. On start it
 also prints the `connectors:` directory it will `dlopen` native connector
-libraries from — the `connectors/` dir alongside the resolved `mule-server` by
+libraries from — the runtime-tools `connectors/` dir (next to `bin/`) by
 default; override it with `MULE_CONNECTOR_DIR` to point at a different set. The
 server keeps running until `deploy-run.sh stop`.
 
-> On a darwin host this step stops immediately: the cross runtime-tools ZIP has no
-> `mule-server`. Run on linux-amd64, or point `MULE_CONNECTOR_DIR` + a locally
-> built `mule-server`.
+> It sets `MULE_MAX_PAYLOAD_BYTES=1048576` and `MULE_RESTRICT_LOOPBACK=true`, the runtime
+> image's defaults (override either by exporting it). On a classifier whose ZIP has no
+> `mule-server` this step stops immediately: run on linux-amd64 or darwin-arm64, or point
+> `MULE_CONNECTOR_DIR` + a locally built `mule-server`.
 
-### Step 4: Deploy and run  *(linux-amd64)*
+### Step 4: Deploy and run  *(linux-amd64, darwin-arm64)*
 
 Deploy the jar straight from `target/` — **in-tree, by absolute path** — so the
 runtime can discover `project-manifest.json` and load the app's connectors (see
@@ -378,10 +379,9 @@ state it plainly. For a build-only handover, report the green build and the jar.
   `deploy` of the same name to replace the first.
 - **Leave the app's files alone.** ✅ Everything the build needs is passed as
   `-D` flags. ❌ Don't hardcode binary paths or Nexus URLs into the pom.
-- **Keep both the coordinate and `name` in the manifest.** ✅ Every
-  `project-manifest.json` connector entry carries `groupId`/`artifactId` (for the
-  build) *and* `name` (for the deploy). ❌ Don't trim it to just the coordinate —
-  the build passes but the deploy fails on the missing `name` (Rule 5).
+- **Keep the manifest as the switch wrote it.** ✅ Every `project-manifest.json`
+  connector entry is `{ "groupId", "artifactId" }`, used by both the build and the
+  deploy. ❌ Don't hand-edit or add other fields (Rule 5).
 
 ## Troubleshooting
 
@@ -394,20 +394,31 @@ anonymous, so a 401 means you overrode `CONNECTOR_REPOSITORY_URL` with a credent
 `<server>` whose id matches `CONNECTOR_REPOSITORY_IDS` to your settings.xml and set `MAVEN_SETTINGS`
 — or drop the override to fall back to the anonymous qax default.
 
-**`setup.sh` fails with `401`/`Unauthorized` resolving the build tools:**
-a Nexus-auth problem, not a skill defect. Confirm you are on the Salesforce VPN and
-`NEXUS_USERNAME`/`NEXUS_PASSWORD` are exported (or `~/.netrc` has an entry for
-`nexus-proxy.repo.local.sfdc.net`). For an offline setup, set `RUNTIME_TOOLS_ZIP`
+**`setup.sh` cannot resolve the build tools from public Nexus:**
+check network access to `repository.mulesoft.org`, or set `RUNTIME_TOOLS_ZIP`
 to a locally built runtime-tools ZIP (that covers the build tools; the validator and
 connectors still resolve from public Nexus and Exchange).
 
 **Build or `setup.sh` fails resolving `mule-maven-plugin`:** 4.11.0 is not yet on public Nexus, or
 `setup.sh` was not run (or ran against a different `~/.m2`). Build the plugin from PR #1107 and run
-`MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout> scripts/setup.sh`.
+`MULE_MAVEN_PLUGIN_LOCAL_DIR=<plugin checkout> scripts/setup.sh`. If the build then can't resolve
+the plugin version, the app pom's version differs from the one `setup.sh` printed — make them match.
 
-**Build can't find `descriptor-gen` / `mule-ast`:** the Nexus fetch didn't
-populate the tools cache. Re-run `setup.sh` (it pulls + caches them); confirm it
-ends with the two binary paths printed.
+**`build.sh` warns `the switch gate did NOT run`:** the installed plugin build has no
+`validate-switch` goal, so the build packaged without the switchability check. Use a plugin build
+that has it, or run **skill validate-versionless-switch** on the classic app yourself.
+
+**Build fails, `Bundle '…' is missing … dsl.json` (or `schema.xsd`) `… there is no build-time
+generation`:** the connector bundle on Exchange was published without its pre-generated descriptors
+(older bundles, e.g. http 1.0.0, ship no `schema.xsd`). Nothing in the skill can generate them; use a
+bundle version published with all three files.
+
+**Build fails, `the runtime binary failed for bundle 'mule-core'` / `unknown subcommand "core"`:** the
+installed plugin predates PR #1107's change that stopped staging core. Rebuild the plugin from the
+PR #1107 branch and re-run `setup.sh`.
+
+**Build can't find `mule-ast`:** the Nexus fetch didn't populate the tools cache.
+Re-run `setup.sh` (it pulls + caches it); confirm it ends with the binary path printed.
 
 **Build resolves the wrong repo / the Nexus or Exchange repos are ignored:** your `~/.m2`
 settings likely mirror Maven Central (`<mirrorOf>*</mirrorOf>`), which intercepts
@@ -422,9 +433,10 @@ defect; fix the flagged constructs (or run
 **skill switch-classic-mule-to-versionless** for guidance) and rebuild. The
 build stops before packaging, so no jar is produced.
 
-**Build fails, `entries with only a 'name' are no longer supported`:** a
-`project-manifest.json` connector entry is missing its Maven coordinate. Add
-`groupId`/`artifactId` alongside the `name` (Rule 5).
+**Build fails, `entries with only a 'name' are no longer supported`:** an old
+`project-manifest.json` entry has no Maven coordinate. Re-run
+**skill switch-classic-mule-to-versionless**, or write the entry as
+`{ "groupId": "org.mule.versionless.connectors", "artifactId": "<connector-maven-artifactId>" }` (Rule 5).
 
 **Build fails fetching a connector (`… has no connector bundle`, `missing
 <model>`, or a verify/sha256 error):** the declared `groupId:artifactId` isn't published to
@@ -434,7 +446,7 @@ doesn't match the zip. Confirm the app declares a connector that is published
 `CONNECTOR_REPOSITORY_URL` facade actually serves it; with the default `LATEST_SNAPSHOT` the
 plugin takes the newest snapshot the facade's `maven-metadata.xml` lists.
 
-**Build fails: `Cannot run program "…/descriptor-gen"` or `mule-ast`:** the
+**Build fails: `Cannot run program "…/mule-ast"`:** the
 pulled binary doesn't run on this OS/arch (classifier mismatch). See
 [Unsupported platform](#unsupported-platform).
 
@@ -449,16 +461,11 @@ Rebuild with `build.sh` and confirm the `✓` line.
 **Deploy `400`, `artifact contains no flows`:** the AST has only configs/sources
 (e.g. just an `<http:listener-config>`), no `<flow>`. Add a named flow.
 
-**Deploy fails parsing the manifest, `missing field \`name\``:** the build
-succeeded but the jar's `project-manifest.json` has a connector entry with only a
-Maven coordinate and no `name`. The runtime reads `name` for its connector
-lookup. Add `name` to the entry (keeping the coordinate) and rebuild (Rule 5).
-
 **Deploy `400`, `app requires connectors not installed on this host: <name>`:** the
 runtime could not load a connector the app's `project-manifest.json` declares. Either
 (a) the connector library is missing from the runtime's connectors dir — you are on a
-classifier whose ZIP has no runtime connector libs (only the linux-amd64 host-lane ZIP
-ships them); (b) the manifest `artifactId` does not match the connector coordinate the
+classifier whose ZIP has no runtime connector libs (only the linux-amd64 and
+darwin-arm64 ZIPs ship them); (b) the manifest `artifactId` does not match the connector coordinate the
 runtime resolves against — it must be the connector's Maven artifactId exactly as the
 switch wrote it (e.g. `mule-http-connector`), not hand-altered — see Rule 5; or (c) the
 connector library and `mule-server` were built from different refs, so their ABI versions
@@ -486,9 +493,9 @@ from the deploy response's `routes[]` (or `deploy-run.sh list`).
 with `MULE_CONTROL_PORT=19090 MULE_APP_PORT=18081 <skill-dir>/scripts/deploy-run.sh start`
 (carry the same vars into `deploy`/`run`).
 
-**`start` fails, `no mule-server in …`:** you are on a non-linux-amd64 host. The
-build tools pulled for your classifier don't include `mule-server` — deploy/run is
-linux-amd64 only (see [the boundary](#the-until-the-build-boundary)).
+**`start` fails, `no mule-server in …`:** the runtime-tools ZIP pulled for your
+classifier doesn't include `mule-server` — deploy/run needs linux-amd64 or darwin-arm64
+(runtime-tools 0.1.1+; see [the boundary](#the-until-the-build-boundary)).
 
 ### Unsupported platform
 
@@ -501,13 +508,12 @@ assemble, or drop them into the tools cache:
 
 ```bash
 # in a mule-versionless checkout (workspace vendors crates → build offline):
-cargo build --offline --release -p mule_descriptor_gen --bin descriptor-gen
 cargo build --offline --release -p cli                 --bin mule-ast
-cargo build --offline --release -p mule_server         --bin mule-server   # linux-amd64 deploy/run only
+cargo build --offline --release -p mule_server         --bin mule-server   # deploy/run on a host the ZIPs do not cover
 ```
 
-> **Assemble a ZIP matching the published layout:** place the three binaries under
-> `<classifier>/` (e.g. `darwin-arm64/descriptor-gen`, `.../mule-ast`) and zip it,
+> **Assemble a ZIP matching the published layout:** place the binaries under
+> `<classifier>/` (e.g. `darwin-arm64/mule-ast`, `.../mule-server`) and zip it,
 > then point `RUNTIME_TOOLS_ZIP` at it so `resolve-runtime-tools.sh` unpacks it
 > instead of hitting Nexus. Use this only when you need a platform Nexus doesn't serve.
 

@@ -19,8 +19,8 @@ compatibility: >
   *-mule-application.jar. One portable jar; no
   per-OS binaries. The jar is the org.mule.tools.versionless:versionless-validator
   release on the public MuleSoft Nexus (network access on first use; no credentials, no VPN).
-  Works on macOS, Linux and Windows (Windows: run it through Git Bash, which Claude Code
-  already requires; install a JDK 17+ and set JAVA_HOME or put java on PATH).
+  Works on macOS, Linux and Windows (Windows: needs `bash` on PATH (Git for Windows or WSL provides it; you can
+  launch it from PowerShell); install a JDK 17+ and set JAVA_HOME or put java on PATH).
 allowed-tools: Bash Read
 metadata:
   author: mule-versionless
@@ -31,7 +31,8 @@ metadata:
 
 This skill runs the versionless switch validator on a classic Mule 4 app. It tells
 whether the app can switch to versionless, and if not, what blocks it. It is a
-**read-only pre-check**: it reads the app and writes one report file. It does not
+**read-only pre-check**: it reads the app and runs the validator jar. The jar writes one
+JSON report file; this skill adds no report logic of its own. It does not
 change the app.
 
 The validator jar holds its capability data: the versionless runtime's supported
@@ -57,7 +58,7 @@ upgrade-mule-app).
 | Category | Can BLOCK | Examples |
 | --- | --- | --- |
 | `dataweave` | yes | readers, writers and modules the versionless DataWeave engine does not support; `java!` imports |
-| `flow` | yes | core and connector elements the versionless runtime does not run (for example `scatter-gather`, `until-successful`); connector elements that do not match the bundled XSD (`flow.xsd.invalid`) |
+| `flow` | yes | core and connector elements the versionless runtime does not run (for example `until-successful`; `scatter-gather` is supported); connector elements that do not match the bundled XSD (`flow.xsd.invalid`) |
 | `connector` | yes | a Mule namespace with no versionless connector (one finding per namespace); a global element the connector does not have; OAuth grants; `<os:*>` is INFO |
 | `config` | yes | `${secure::…}`, `<secure-properties:config>` (BLOCK); prefix dispatchers, dynamic property file names (INFO) |
 | `project` | yes | multi-module pom, in-tree parent pom, `mule-domain` / `mule-policy` packaging, top-level `<import>` |
@@ -114,8 +115,7 @@ Environment overrides:
 
 ## Workflow
 
-Use the **absolute path** of `scripts/validate.sh` from the "skill is now active"
-message. Do not make relative `../scripts/...` paths; the working directory can
+Use the **absolute path** of `scripts/validate.sh` under the skill's base directory (the "skill is now active" message in Cline/Vibes; "Base directory for this skill" in Claude Code). Do not make relative `../scripts/...` paths; the working directory can
 change between turns.
 
 ### Step 1: Find the project root or the app jar
@@ -145,7 +145,7 @@ Options (all pass through to the jar):
 
 | Option | Effect |
 | --- | --- |
-| `--out <file>` | report path; default `<project-dir>/target/<dir-name>-versionless-switch-report.json` (under `target/` so the check leaves no untracked file in the source tree), or `<jar-dir>/<jar-name>-versionless-switch-report.json` for a jar |
+| `--out <file>` | report path; default `<project-dir>/target/<dir-name>-versionless-validation-report.json` (under `target/` so the check leaves no untracked file in the source tree), or `<jar-dir>/<jar-name>-versionless-validation-report.json` for a jar |
 | `--profile strict\|acb` | gate profile; default `strict` |
 | `--include-info` | also write INFO findings to the report; the gate does not change |
 | `--app-id <id>` | put an app id in the report, for pipelines that collect many reports |
@@ -166,9 +166,9 @@ Use the **exit code** to decide, not the text:
 Give **three things only**, in prose: the verdict, the blocker count and the report
 path.
 
-> **Not switchable — 8 blockers.** Full report: `<path>/<app>-versionless-switch-report.json`
+> **Not switchable — 8 blockers.** Full report: `<path>/<app>-versionless-validation-report.json`
 
-> **Switchable — 0 blockers.** Full report: `<path>/<app>-versionless-switch-report.json`
+> **Switchable — 0 blockers.** Full report: `<path>/<app>-versionless-validation-report.json`
 
 **Do not show the findings in chat.** No tables, no lists of findings, no
 remediation section. The findings are in the JSON report. Show finding details only
@@ -195,7 +195,7 @@ released. Unset it to take the newest release, or pick a released version.
 
 **Windows: `bad interpreter` or `$'\r': command not found`:** the script was checked out with CRLF
 line endings. Run `git config core.autocrlf input`, then re-checkout the skill (the repo's
-`.gitattributes` forces LF for `*.sh`). Run the scripts from Git Bash, not cmd or PowerShell.
+`.gitattributes` forces LF for `*.sh`). The scripts need `bash` on PATH (Git for Windows or WSL); PowerShell is fine as the launching shell once `Get-Command bash` resolves, but cmd without bash is not.
 
 **Exit 2, `no src/main/mule`:** the path is not the project root. Give the dir that
 holds `pom.xml`, not a file or `src/main/mule`.

@@ -29,11 +29,15 @@
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# mule-server + the runtime connector libraries are NOT checked in; they ship only in the
-# linux-amd64 host-lane runtime-tools ZIP. The darwin/arm64 cross ZIP that setup.sh pulls on a
-# Mac carries only descriptor-gen + mule-ast, so deploy/run works on linux-amd64 (or a locally
-# built runtime) — on a darwin host it is out of scope (the "until the build" handover stops at
-# build.sh). This script therefore locates mule-server in the Nexus-tools cache, not a bundled bin/.
+# mule-server + the runtime http connector dylib are NOT checked in; they ship in the published
+# versionless-runtime-tools ZIP, which the cross-publish lane builds for linux AND darwin (windows is
+# a tracked follow-up) — see mule-versionless scripts/pipeline/sfci/package-runtime-tools-cross.sh.
+# So setup.sh -> resolve-runtime-tools.sh lands a per-host mule-server + connectors/<groupId>/<artifactId>/
+# in the cache on a Mac too; this script locates that mule-server in the cache, not a bundled bin/.
+# CAVEAT: the only PUBLISHED release (0.1.1) predates master's standalone-jar deploy — its server wants
+# the appDir-staged protocol, so the `deploy` subcommand below (which sends {name,path:<jar>} per master)
+# gets HTTP 400 against 0.1.1. `start`, connector resolution, and `run` work against 0.1.1 as-is; to
+# deploy/run end-to-end point RUNTIME_TOOLS_ZIP at a master-based build (or await the next release).
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
 SERVER="$(find "${TOOLS_CACHE}" -type f -name mule-server 2>/dev/null | head -1 || true)"
 # The runtime resolves a declared connector at deploy time as <dir>/<groupId>/<artifactId>/, so
@@ -59,10 +63,9 @@ case "${cmd}" in
     fi
     if [ -z "${SERVER}" ] || [ ! -x "${SERVER}" ]; then
       echo "ERROR: no mule-server in ${TOOLS_CACHE}." >&2
-      echo "       deploy/run needs the linux-amd64 host-lane runtime-tools (mule-server +" >&2
-      echo "       connector libs); the darwin cross ZIP ships only the build tools. Run this" >&2
-      echo "       on linux-amd64, or point MULE_CONNECTOR_DIR + a locally built mule-server." >&2
-      echo "       The 'until the build' path (setup.sh -> build.sh) does not need this." >&2
+      echo "       Run setup.sh first — it resolves this host's versionless-runtime-tools ZIP," >&2
+      echo "       which ships mule-server + connectors for linux and darwin. Or set" >&2
+      echo "       RUNTIME_TOOLS_ZIP to a local runtime-tools ZIP / a locally built mule-server." >&2
       exit 1
     fi
     MULE_CONTROL_PORT="${CONTROL_PORT}" MULE_APP_PORT="${APP_PORT}" MULE_CONNECTOR_DIR="${CONNECTOR_DIR}" \

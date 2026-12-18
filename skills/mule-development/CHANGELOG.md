@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **`agent-network`** (new, draft): project-level skill for any Agent Network project (`agent-network.yaml` + `exchange.json`). Owns scaffolding, `project build` and its network-wide error codes, `run-local` (including `LOCAL_MODELWALLET_CHECK` and the gateway-restart caveat), opening the local control center on request (port read from `.deployment/local/local-deploy.json`), `exchange.json` dependencies, variables and secrets, and the publish/deploy approval gate. `scripts/fetch-schemas.sh` downloads the published `agent-fabric-schema` jar into a local cache (JSON schemas and `model-router-*.yaml` examples) instead of vendoring them. Documents that a variable is only seen as declared when it has a `description`; without one `project build` fails with 1009.
+- **`model-router`** (new, draft): authors, debugs and connects Agent Network model routers (`modelRouters`). References cover the router language, router build errors (1053 to 1063, 1097), harness `configure`, trace debugging and `view-logs`, and LLM references, provider assets and model selection. Project-level steps (build, run-local, control center, publish, deploy) are delegated to `agent-network`. `agent-network/scripts/fetch-asset.sh` downloads an Exchange asset file (defaults fit provider llm-metadata; classifier, packaging, type and dependency shape are parameters). Requires substitutions of unavailable models to be reported, never silent.
+
 ### Fixed
 
 - **`upgrade-mule-app`** — a 401 during the Step 3c baseline build is no longer always reported as an expired Anypoint session (W-24908152). Step 3c now classifies the failure with `classify_mvn_failure.mjs` first, so a 401 from another repository (e.g. a MuleSoft Enterprise repository) is reported as that repository rejecting the build, not as an Anypoint CLI session that re-authenticating can fix. The classifier also reads unprefixed stack-trace lines (`Caused by: …`), so failures raised by a plugin's embedded process are no longer missed.

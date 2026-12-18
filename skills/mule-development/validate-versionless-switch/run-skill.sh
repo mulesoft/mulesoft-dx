@@ -40,7 +40,7 @@ if [[ -n "${VERSIONLESS_VALIDATOR_JAR:-}" ]]; then
   echo "== validator: local $VERSIONLESS_VALIDATOR_JAR, built $(date -r "$VERSIONLESS_VALIDATOR_JAR" '+%Y-%m-%d %H:%M %Z')"
 else
   # validate.sh caches the jar it ran as versionless-validator-<version>.jar (newest first).
-  jar="$(ls -t "${XDG_CACHE_HOME:-$HOME/.cache}"/mule-versionless/versionless-validator-*.jar 2>/dev/null | head -1 || true)"
+  jar="$(ls -t "${XDG_CACHE_HOME:-$HOME/.cache}"/versionless/versionless-validator-*.jar 2>/dev/null | head -1 || true)"
   echo "== validator: ${jar:-no cached jar}"
 fi
 

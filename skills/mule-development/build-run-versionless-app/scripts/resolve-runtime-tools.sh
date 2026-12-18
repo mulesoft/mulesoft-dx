@@ -106,7 +106,7 @@ fi
 command -v curl    >/dev/null 2>&1 || die "curl not found on PATH (needed to fetch from Nexus; or set RUNTIME_TOOLS_ZIP to a local ZIP)."
 command -v python3 >/dev/null 2>&1 || die "python3 not found on PATH (needed to parse maven-metadata; or set RUNTIME_TOOLS_ZIP to a local ZIP)."
 
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/runtime-tools"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/versionless/runtime-tools"
 mkdir -p "$cache"
 
 part=""

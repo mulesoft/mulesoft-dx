@@ -98,8 +98,8 @@ The jar is not in the skill folder. The validator is its own artifact,
 (`repository.mulesoft.org`). It is not part of `mule-maven-plugin`, and its version is
 independent of the plugin's. On each run, `validate.sh` reads the newest release from the
 repository metadata (or uses `VERSIONLESS_VALIDATOR_VERSION`), downloads that jar once,
-checks it against its `.sha1`, and keeps it in `~/.cache/mule-versionless/` (or
-`$XDG_CACHE_HOME/mule-versionless/`). Releases do not change, so a cached version is not
+checks it against its `.sha1`, and keeps it in `~/.cache/versionless/` (or
+`$XDG_CACHE_HOME/versionless/`). Releases do not change, so a cached version is not
 downloaded again. When public Nexus is not reachable, it uses the newest cached release (highest version) and
 prints a warning. A newer release published later is downloaded automatically on the next
 run; older cached jars are kept and can be deleted by hand. It needs only `curl`, not Maven.

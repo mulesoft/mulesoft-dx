@@ -1049,6 +1049,7 @@ export function editMunitVersion(pomPath, version, log) {
 
 const RUNTIME_VERSION_PROPERTY = 'app.runtime';
 const RUNTIME_VERSION_REF = `\${${RUNTIME_VERSION_PROPERTY}}`;
+const RUNTIME_VERSION_ELEMENT = `<runtimeVersion>${RUNTIME_VERSION_REF}</runtimeVersion>`;
 
 const EMPTY_RUNTIME_VERSION = /<runtimeVersion>\s*<\/runtimeVersion>|<runtimeVersion\s*\/>/;
 
@@ -1073,6 +1074,11 @@ const RUNTIME_VERSION_KIND = Object.freeze({
  * ${prop} reference → bump the named property to targetRuntime; literal pin →
  * left untouched; absent → insert ${app.runtime}. No-op if the plugin is absent.
  *
+ * Each <execution>'s own <configuration> is checked too, because Maven gives it
+ * precedence over the plugin-level one when that execution runs (e.g. `mvn test`):
+ * a ${prop} there is bumped, an empty one is filled, and a literal pin is left
+ * untouched but reported as a warn, since it overrides the plugin-level value.
+ *
  * @param {string} pomPath
  * @param {string|null} targetRuntime Target runtime (`.mule.to`, the full patch);
  *   used only to bump a `${prop}`-referenced `<runtimeVersion>`. When absent, a
@@ -1094,48 +1100,98 @@ export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
     return;
   }
 
-  const labelFor = (index) => (munitBlocks.length > 1 ? ` [block ${index + 1} of ${munitBlocks.length}]` : '');
+  const labelFor = (index, executionId) => {
+    const parts = munitBlocks.length > 1 ? [`block ${index + 1} of ${munitBlocks.length}`] : [];
+    if (executionId) parts.push(`execution "${executionId}"`);
+    return parts.length > 0 ? ` [${parts.join(', ')}]` : '';
+  };
   const entries = [];
+  const insertEntries = [];
   const referencedProperties = new Set();
-  const blocksToInsertInto = [];
+  const blocksToEdit = [];
 
-  // Sort each MUnit block by its <runtimeVersion>: log and skip it, queue its property for a bump, or queue it for an insert.
+  const followReference = (propertyName, label) => {
+    if (targetRuntime) {
+      referencedProperties.add(propertyName);
+    } else {
+      const reason = `runtimeVersion references \${${propertyName}} but no target runtime supplied — left unchanged`;
+      entries.push(logEntry({ status: 'warn', reason: reason + label }));
+    }
+  };
+  const recordInsert = (label) => {
+    const change = `munit-maven-plugin <runtimeVersion>=${RUNTIME_VERSION_REF} (inserted)${label}`;
+    insertEntries.push(logEntry({ status: 'applied', changes: [change] }));
+  };
+
+  // Sort each MUnit block's plugin-level <runtimeVersion>, then each execution's: skip it, queue its property for a bump, or queue an insert.
   munitBlocks.forEach((block, index) => {
-    const declared = _classifyRuntimeVersion(_blankOutComments(block.inner));
+    const edit = { block, insertAtPluginLevel: false, fillExecutions: false };
+    const label = labelFor(index);
+    const declared = _classifyRuntimeVersion(_pluginLevelView(block.inner));
     switch (declared.kind) {
       case RUNTIME_VERSION_KIND.PROPERTY_REFERENCE:
-        if (targetRuntime) {
-          referencedProperties.add(declared.propertyName);
-        } else {
-          const reason = `runtimeVersion references \${${declared.propertyName}} but no target runtime supplied — left unchanged`;
-          entries.push(logEntry({ status: 'warn', reason: reason + labelFor(index) }));
-        }
+        followReference(declared.propertyName, label);
         break;
       case RUNTIME_VERSION_KIND.LITERAL_PIN:
-        entries.push(logEntry({ status: 'no-op', reason: `runtimeVersion is a literal pin — left untouched${labelFor(index)}` }));
+        entries.push(logEntry({ status: 'no-op', reason: `runtimeVersion is a literal pin — left untouched${label}` }));
         break;
       case RUNTIME_VERSION_KIND.UNRECOGNIZED:
-        entries.push(logEntry({ status: 'no-op', reason: `runtimeVersion present (unrecognized shape) — left untouched${labelFor(index)}` }));
+        entries.push(logEntry({ status: 'no-op', reason: `runtimeVersion present (unrecognized shape) — left untouched${label}` }));
         break;
       case RUNTIME_VERSION_KIND.EMPTY:
       case RUNTIME_VERSION_KIND.ABSENT:
-        blocksToInsertInto.push({ block, index });
+        edit.insertAtPluginLevel = true;
+        recordInsert(label);
         break;
       default:
         throw new Error(`unhandled runtimeVersion kind: ${declared.kind}`);
     }
+
+    for (const execution of _findExecutions(block.inner)) {
+      const executionLabel = labelFor(index, execution.id);
+      const executionDeclared = _classifyRuntimeVersion(execution.body);
+      switch (executionDeclared.kind) {
+        case RUNTIME_VERSION_KIND.PROPERTY_REFERENCE:
+          followReference(executionDeclared.propertyName, executionLabel);
+          break;
+        case RUNTIME_VERSION_KIND.LITERAL_PIN: {
+          if (executionDeclared.value === targetRuntime) {
+            entries.push(logEntry({ status: 'no-op', reason: `runtimeVersion already pinned to ${targetRuntime}${executionLabel}` }));
+            break;
+          }
+          const reason =
+            `runtimeVersion is pinned to ${executionDeclared.value} in this execution, which overrides the plugin-level value ` +
+            `when it runs (e.g. mvn test) — left untouched; change or remove it to test on the target runtime`;
+          entries.push(logEntry({ status: 'warn', reason: reason + executionLabel }));
+          break;
+        }
+        case RUNTIME_VERSION_KIND.UNRECOGNIZED:
+          entries.push(logEntry({ status: 'no-op', reason: `runtimeVersion present (unrecognized shape) — left untouched${executionLabel}` }));
+          break;
+        case RUNTIME_VERSION_KIND.EMPTY:
+          edit.fillExecutions = true;
+          recordInsert(executionLabel);
+          break;
+        case RUNTIME_VERSION_KIND.ABSENT:
+          break;
+        default:
+          throw new Error(`unhandled runtimeVersion kind: ${executionDeclared.kind}`);
+      }
+    }
+
+    if (edit.insertAtPluginLevel || edit.fillExecutions) blocksToEdit.push(edit);
   });
 
-  // Insert <runtimeVersion> into each queued block, last to first so earlier blocks' positions stay valid.
+  // Apply each queued block's edits, last block to first so earlier blocks' positions stay valid.
   let newText = text;
-  for (const { block } of [...blocksToInsertInto].reverse()) {
-    newText = _replacePluginInner(newText, block, _addRuntimeVersion(block.inner));
+  for (const { block, insertAtPluginLevel, fillExecutions } of [...blocksToEdit].reverse()) {
+    let inner = block.inner;
+    if (fillExecutions) inner = _fillEmptyExecutionRuntimeVersions(inner);
+    if (insertAtPluginLevel) inner = _addRuntimeVersion(inner);
+    newText = _replacePluginInner(newText, block, inner);
   }
-  if (blocksToInsertInto.length > 0 && targetRuntime) referencedProperties.add(RUNTIME_VERSION_PROPERTY);
-  for (const { index } of blocksToInsertInto) {
-    const change = `munit-maven-plugin <runtimeVersion>=${RUNTIME_VERSION_REF} (inserted)${labelFor(index)}`;
-    entries.push(logEntry({ status: 'applied', changes: [change] }));
-  }
+  if (blocksToEdit.length > 0 && targetRuntime) referencedProperties.add(RUNTIME_VERSION_PROPERTY);
+  entries.push(...insertEntries);
 
   for (const propertyName of referencedProperties) {
     const bump = _bumpReferencedProperty(newText, propertyName, targetRuntime);
@@ -1158,7 +1214,7 @@ function _classifyRuntimeVersion(pluginInner) {
     const reference = simpleElement[1].trim().match(/^\$\{([^}]+)\}$/);
     return reference
       ? { kind: RUNTIME_VERSION_KIND.PROPERTY_REFERENCE, propertyName: reference[1] }
-      : { kind: RUNTIME_VERSION_KIND.LITERAL_PIN };
+      : { kind: RUNTIME_VERSION_KIND.LITERAL_PIN, value: simpleElement[1].trim() };
   }
   return /<runtimeVersion>/.test(pluginInner)
     ? { kind: RUNTIME_VERSION_KIND.UNRECOGNIZED }
@@ -1184,8 +1240,32 @@ function _configurationRange(match, selfClosing) {
   return { start: match.index, end: match.index + match[0].length, selfClosing };
 }
 
+// The plugin body with comments and <executions> blanked out, same length so indexes line up with the original.
+function _pluginLevelView(pluginInner) {
+  return _blankOut(_blankOutComments(pluginInner), /<executions>[\s\S]*?<\/executions>/g);
+}
+
+// Each <execution> in the plugin body: its id (Maven's default is "default"), its comment-blanked body, and where that body starts.
+function _findExecutions(pluginInner) {
+  const executionPattern = /(<execution(?:\s[^>]*)?>)([\s\S]*?)<\/execution>/g;
+  return [..._blankOutComments(pluginInner).matchAll(executionPattern)].map((match) => ({
+    id: _pluckChild(match[2], 'id') || 'default',
+    body: match[2],
+    bodyStart: match.index + match[1].length,
+  }));
+}
+
+function _fillEmptyExecutionRuntimeVersions(pluginInner) {
+  return _findExecutions(pluginInner).reduceRight((inner, execution) => {
+    const empty = execution.body.match(EMPTY_RUNTIME_VERSION);
+    if (!empty) return inner;
+    const start = execution.bodyStart + empty.index;
+    return inner.slice(0, start) + RUNTIME_VERSION_ELEMENT + inner.slice(start + empty[0].length);
+  }, pluginInner);
+}
+
 function _findPluginLevelConfiguration(pluginInner) {
-  const pluginLevelOnly = _blankOut(_blankOutComments(pluginInner), /<executions>[\s\S]*?<\/executions>/g);
+  const pluginLevelOnly = _pluginLevelView(pluginInner);
   const selfClosing = pluginLevelOnly.match(/<configuration(?:\s[^>]*?)?\s*\/>/);
   if (selfClosing) return _configurationRange(selfClosing, true);
   const opening = pluginLevelOnly.match(/<configuration(?:\s[^>]*)?>/);
@@ -1198,29 +1278,28 @@ function _addRuntimeVersion(pluginInner) {
   const indentMatch = pluginInner.match(/\n([ \t]+)<(?:configuration|version)[\s>/]/);
   const configurationIndent = indentMatch ? indentMatch[1] : '\t\t\t\t';
   const childIndent = configurationIndent + (configurationIndent.includes('\t') ? '\t' : '  ');
-  const runtimeVersionElement = `<runtimeVersion>${RUNTIME_VERSION_REF}</runtimeVersion>`;
 
-  const empty = _blankOutComments(pluginInner).match(EMPTY_RUNTIME_VERSION);
-  if (empty) return pluginInner.slice(0, empty.index) + runtimeVersionElement + pluginInner.slice(empty.index + empty[0].length);
+  const empty = _pluginLevelView(pluginInner).match(EMPTY_RUNTIME_VERSION);
+  if (empty) return pluginInner.slice(0, empty.index) + RUNTIME_VERSION_ELEMENT + pluginInner.slice(empty.index + empty[0].length);
 
   const isSingleLine = !pluginInner.includes('\n');
   const configuration = _findPluginLevelConfiguration(pluginInner);
   if (configuration?.selfClosing) {
     const openingTag = pluginInner.slice(configuration.start, configuration.end).replace(/\s*\/>$/, '>');
     if (isSingleLine) {
-      return pluginInner.slice(0, configuration.start) + `${openingTag}${runtimeVersionElement}</configuration>` + pluginInner.slice(configuration.end);
+      return pluginInner.slice(0, configuration.start) + `${openingTag}${RUNTIME_VERSION_ELEMENT}</configuration>` + pluginInner.slice(configuration.end);
     }
-    const expanded = `${openingTag}${eol}${childIndent}${runtimeVersionElement}${eol}${configurationIndent}</configuration>`;
+    const expanded = `${openingTag}${eol}${childIndent}${RUNTIME_VERSION_ELEMENT}${eol}${configurationIndent}</configuration>`;
     return pluginInner.slice(0, configuration.start) + expanded + pluginInner.slice(configuration.end);
   }
   if (configuration) {
     const hasContentOnSameLine = !/^\s/.test(pluginInner.slice(configuration.end));
     const separator = hasContentOnSameLine ? '' : `${eol}${childIndent}`;
-    return pluginInner.slice(0, configuration.end) + separator + runtimeVersionElement + pluginInner.slice(configuration.end);
+    return pluginInner.slice(0, configuration.end) + separator + RUNTIME_VERSION_ELEMENT + pluginInner.slice(configuration.end);
   }
-  if (isSingleLine) return `${pluginInner}<configuration>${runtimeVersionElement}</configuration>`;
+  if (isSingleLine) return `${pluginInner}<configuration>${RUNTIME_VERSION_ELEMENT}</configuration>`;
   const trailingIndent = pluginInner.match(/[ \t]*$/)[0];
-  const newConfiguration = `${configurationIndent}<configuration>${eol}${childIndent}${runtimeVersionElement}${eol}${configurationIndent}</configuration>${eol}`;
+  const newConfiguration = `${configurationIndent}<configuration>${eol}${childIndent}${RUNTIME_VERSION_ELEMENT}${eol}${configurationIndent}</configuration>${eol}`;
   return pluginInner.slice(0, pluginInner.length - trailingIndent.length) + newConfiguration + trailingIndent;
 }
 

@@ -143,7 +143,11 @@ resolvable in `~/.m2`:
 It writes only under `~/.m2/repository/org/mule/tools/maven/` and is idempotent.
 
 > Until 4.11.0 is released to public Nexus, the default `setup.sh` run fails at the plugin fetch.
-> Build the plugin from PR #1107 and use `MULE_MAVEN_PLUGIN_LOCAL_DIR`.
+> Build the plugin from branch `tzeree/versionless-core-runtime-provided` (PR #1158 — stacked on
+> #1107; it carries the optional connector release-manifest **and** the Anypoint Exchange
+> `-SNAPSHOT-<timestamp>` resolver fix that `LATEST_SNAPSHOT` needs) and point
+> `MULE_MAVEN_PLUGIN_LOCAL_DIR` at that checkout. `mvn install` there installs `4.11.0-SNAPSHOT`,
+> which is the version the app pom pins.
 
 ## Prerequisites
 

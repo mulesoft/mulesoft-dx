@@ -28,6 +28,9 @@
 # Env overrides:
 #   VERSIONLESS_NEXUS_URL  Maven repo base for the validator + connectors (default the public
 #                          Mule Nexus release repo). NEXUS_SNAPSHOTS_URL is a legacy alias.
+#   CONNECTOR_REPO_URL     Maven repo base for the connector bundles only (default VERSIONLESS_NEXUS_URL).
+#                          Point this at Anypoint Exchange's anonymous Maven facade to pull connectors
+#                          from Exchange while the validator stays on the public Mule Nexus.
 #   VALIDATOR_VERSION      switch validator GAV version (default the published release).
 #   CONNECTOR_VERSION_STRATEGY  PINNED | LATEST_RELEASE | LATEST_SNAPSHOT (default LATEST_RELEASE).
 #   MAVEN_SETTINGS         path to YOUR settings.xml, used verbatim instead of the generated one.
@@ -58,6 +61,12 @@ fi
 REPO_URL="${VERSIONLESS_NEXUS_URL:-${NEXUS_SNAPSHOTS_URL:-https://repository-master.mulesoft.org/nexus/repository/public}}"
 VALIDATOR_VERSION="${VALIDATOR_VERSION:-0.1.1}"
 CONNECTOR_VERSION_STRATEGY="${CONNECTOR_VERSION_STRATEGY:-LATEST_RELEASE}"
+# The connector bundles may live in a different repo than the validator — e.g. the validator on the
+# public Mule Nexus but the connectors on Anypoint Exchange's anonymous Maven facade (which serves
+# the zip but no release-manifest sidecar; the plugin stages such a bundle without the sha256 check).
+# CONNECTOR_REPO_URL overrides only the connector repo and defaults to REPO_URL, so a single-repo
+# setup is unchanged.
+CONNECTOR_REPO_URL="${CONNECTOR_REPO_URL:-${REPO_URL}}"
 
 # settings.xml selection:
 #   MAVEN_SETTINGS set      -> use it verbatim.
@@ -97,7 +106,8 @@ fi
 echo "==> Packaging ${PROJECT_DIR}"
 echo "    descriptor-gen:  ${DGEN}"
 echo "    mule-ast:        ${MAST}"
-echo "    maven repo:      ${REPO_URL}"
+echo "    validator repo:  ${REPO_URL}"
+echo "    connector repo:  ${CONNECTOR_REPO_URL}"
 echo "    validator:       org.mule.tools.versionless:versionless-validator:${VALIDATOR_VERSION}"
 echo "    connectors:      strategy ${CONNECTOR_VERSION_STRATEGY} (resolved only if project-manifest.json lists any)"
 
@@ -109,7 +119,7 @@ echo "    connectors:      strategy ${CONNECTOR_VERSION_STRATEGY} (resolved only
 ( cd "${PROJECT_DIR}" && mvn clean package ${SETTINGS_ARG[@]+"${SETTINGS_ARG[@]}"} \
     -DdescriptorGenBinary="${DGEN}" \
     -DmuleAstBinary="${MAST}" \
-    -DconnectorRepositoryUrl="${REPO_URL}" \
+    -DconnectorRepositoryUrl="${CONNECTOR_REPO_URL}" \
     -DconnectorRepositoryIds="versionless-connectors" \
     -DconnectorVersionStrategy="${CONNECTOR_VERSION_STRATEGY}" \
     -DswitchValidatorRepositoryUrl="${REPO_URL}" \

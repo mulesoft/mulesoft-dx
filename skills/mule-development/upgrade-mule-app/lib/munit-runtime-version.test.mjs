@@ -11,7 +11,16 @@ const PLUGIN = (inner = '') =>
 const POM = (body, props = '<app.runtime>4.9.16</app.runtime>') =>
   `<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId><version>1.0.0</version>` +
   `<properties>${props}</properties>${body}</project>`;
+// <runtimeVersion> fixtures: the reference the skill writes, literal pins, a property reference.
 const RV = '<runtimeVersion>${app.runtime}</runtimeVersion>';
+const PIN = (version) => `<runtimeVersion>${version}</runtimeVersion>`;
+const MUNIT_RUNTIME_REF = '<runtimeVersion>${munit.runtime}</runtimeVersion>';
+const CONFIG = (children) => `<configuration>${children}</configuration>`;
+const EXECUTION = (configuration, id = 'test') =>
+  `<execution>${id ? `<id>${id}</id>` : ''}<phase>test</phase><goals><goal>test</goal></goals>` +
+  `${CONFIG(configuration)}</execution>`;
+const EXECUTIONS = (...executions) => `<executions>${executions.join('')}</executions>`;
+const MUNIT_RUNTIME_PROPS = '<app.runtime>4.9.16</app.runtime><munit.runtime>4.9.0</munit.runtime>';
 
 function run(pomText, target = '4.9.22') {
   const dir = mkdtempSync(join(tmpdir(), 'munit-rv-'));
@@ -25,8 +34,13 @@ function run(pomText, target = '4.9.22') {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+const runPlugin = (inner, props) => run(POM(`<build><plugins>${PLUGIN(inner)}</plugins></build>`, props));
 const inserted = (log) => log.filter((e) => e.changes?.[0]?.includes('(inserted)'));
+const filled = (log) => log.filter((e) => e.changes?.[0]?.includes('(filled)'));
+const warnings = (log) => log.filter((e) => e.status === 'warn');
+const applied = (log) => log.filter((e) => e.status === 'applied');
 const count = (s, re) => (s.match(re) || []).length;
+const countRv = (s) => count(s, /<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/g);
 
 test('inserts runtimeVersion into every munit block: pluginManagement + two profiles', () => {
   const profile = (id) =>
@@ -37,7 +51,7 @@ test('inserts runtimeVersion into every munit block: pluginManagement + two prof
       `<profiles>${profile('DeploymentToExchange')}${profile('DeploymentToCloudHubOrLocal')}</profiles>`
   );
   const { out, log } = run(pom);
-  assert.equal(count(out, /<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/g), 3);
+  assert.equal(countRv(out), 3);
   // every munit block individually carries it (not three in one block)
   for (const m of out.matchAll(/<plugin>[\s\S]*?<\/plugin>/g)) assert.match(m[0], /<runtimeVersion>/);
   assert.equal(count(out, /<configuration>/g), 3);
@@ -65,12 +79,26 @@ test('property-reference behavior unchanged: bumps the referenced property once'
   assert.equal(count(out, /<runtimeVersion>/g), 1);
 });
 
-test('literal pin behavior unchanged: left untouched', () => {
-  const lit = '<configuration><runtimeVersion>4.9.0</runtimeVersion></configuration>';
-  const pom = POM(`<build><plugins>${PLUGIN(lit)}</plugins></build>`);
+test('a plugin-level literal pin is left untouched and warned about', () => {
+  const pom = POM(`<build><plugins>${PLUGIN(CONFIG(PIN('4.9.0')))}</plugins></build>`);
   const { out, log } = run(pom);
   assert.equal(out, pom);
-  assert.ok(log.some((e) => /literal pin/.test(e.reason)));
+  assert.deepEqual(warnings(log).map((e) => e.reason), [
+    'runtimeVersion is pinned to 4.9.0 — left untouched; update or remove it to test on 4.9.22',
+  ]);
+});
+
+test('a plugin-level pin that already matches the target is a no-op, not a warning', () => {
+  const { log } = runPlugin(CONFIG(PIN('4.9.22')));
+  assert.deepEqual(warnings(log), []);
+  assert.ok(log.some((e) => e.reason === 'runtimeVersion is already pinned to 4.9.22 — left untouched'));
+});
+
+test('a runtimeVersion with attributes counts as present: nothing inserted next to it', () => {
+  const pom = POM(`<build><plugins>${PLUGIN(CONFIG('<runtimeVersion combine.self="override">4.9.0</runtimeVersion>'))}</plugins></build>`);
+  const { out, log } = run(pom);
+  assert.equal(out, pom);
+  assert.ok(log.some((e) => e.reason === 'runtimeVersion has an unrecognized shape — left untouched'));
 });
 
 test('mixed blocks: literal pin is kept, the other block still gets the reference', () => {
@@ -78,7 +106,7 @@ test('mixed blocks: literal pin is kept, the other block still gets the referenc
   const pom = POM(`<build><plugins>${PLUGIN(lit)}${PLUGIN()}</plugins></build>`);
   const { out } = run(pom);
   assert.match(out, /<runtimeVersion>4\.9\.0<\/runtimeVersion>/);
-  assert.equal(count(out, /<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/g), 1);
+  assert.equal(countRv(out), 1);
 });
 
 test('no munit block: no-op', () => {
@@ -183,7 +211,7 @@ test('one property referenced from several blocks is bumped and logged once', ()
   const pom = POM(`<build><plugins>${block}${block}</plugins></build>`, '<munit.runtime>4.9.16</munit.runtime>');
   const { out, log } = run(pom);
   assert.match(out, /<munit\.runtime>4\.9\.22<\/munit\.runtime>/);
-  assert.equal(log.filter((e) => e.status === 'applied').length, 1);
+  assert.equal(applied(log).length, 1);
 });
 
 test('insert entries are logged in document order', () => {
@@ -197,7 +225,7 @@ test('bumps app.runtime in the same run that inserts the reference', () => {
   const { out, log } = run(POM(`<build><plugins>${PLUGIN()}</plugins></build>`));
   assert.match(out, /<app\.runtime>4\.9\.22<\/app\.runtime>/);
   assert.ok(log.some((e) => e.changes?.[0]?.startsWith('app.runtime=4.9.22')));
-  assert.deepEqual(run(out).log.filter((e) => e.status === 'applied'), []);
+  assert.deepEqual(applied(run(out).log), []);
 });
 
 test('fills an empty <runtimeVersion> instead of adding a duplicate', () => {
@@ -218,67 +246,61 @@ test('single-line <configuration> content stays on its line', () => {
   assert.ok(out.includes(`<configuration>${RV}<environmentVariables/></configuration>`));
 });
 
-const EXECUTION = (configuration, id = 'test') =>
-  `<execution>${id ? `<id>${id}</id>` : ''}<phase>test</phase><goals><goal>test</goal></goals>` +
-  `<configuration>${configuration}</configuration></execution>`;
-const EXECUTIONS = (...executions) => `<executions>${executions.join('')}</executions>`;
-const runPlugin = (inner, props) => run(POM(`<build><plugins>${PLUGIN(inner)}</plugins></build>`, props));
-const warnings = (log) => log.filter((e) => e.status === 'warn');
-
 test('an execution-level literal pin is kept and warned about, even when the plugin level references ${app.runtime}', () => {
-  const execution = EXECUTIONS(EXECUTION('<runtimeVersion>4.9.0</runtimeVersion>'));
-  const { out, log } = runPlugin(`<configuration>${RV}</configuration>${execution}`);
-  assert.ok(out.includes(execution), 'the execution-level pin is untouched');
+  const executions = EXECUTIONS(EXECUTION(PIN('4.9.0')));
+  const { out, log } = runPlugin(CONFIG(RV) + executions);
+  assert.ok(out.includes(executions), 'the execution-level pin is untouched');
   assert.match(out, /<app\.runtime>4\.9\.22<\/app\.runtime>/);
-  assert.equal(warnings(log).length, 1);
-  assert.match(warnings(log)[0].reason, /pinned to 4\.9\.0 in this execution.*\[execution "test"\]$/);
+  assert.deepEqual(warnings(log).map((e) => e.reason), [
+    'runtimeVersion is pinned to 4.9.0, which overrides the plugin-level value during mvn test — left untouched; ' +
+      'update or remove it to test on 4.9.22 [execution "test"]',
+  ]);
 });
 
 test('an execution-level pin that already matches the target is not warned about', () => {
-  const { log } = runPlugin(`<configuration>${RV}</configuration>${EXECUTIONS(EXECUTION('<runtimeVersion>4.9.22</runtimeVersion>'))}`);
+  const { log } = runPlugin(CONFIG(RV) + EXECUTIONS(EXECUTION(PIN('4.9.22'))));
   assert.deepEqual(warnings(log), []);
 });
 
 test('an execution-level ${prop} is bumped even when the plugin level is a literal pin', () => {
-  const props = '<app.runtime>4.9.16</app.runtime><munit.runtime>4.9.0</munit.runtime>';
-  const { out, log } = runPlugin(
-    `<configuration><runtimeVersion>4.9.10</runtimeVersion></configuration>${EXECUTIONS(EXECUTION('<runtimeVersion>${munit.runtime}</runtimeVersion>'))}`,
-    props
-  );
+  const pluginLevel = CONFIG(PIN('4.9.10'));
+  const { out, log } = runPlugin(pluginLevel + EXECUTIONS(EXECUTION(MUNIT_RUNTIME_REF)), MUNIT_RUNTIME_PROPS);
   assert.match(out, /<munit\.runtime>4\.9\.22<\/munit\.runtime>/);
-  assert.match(out, /<configuration><runtimeVersion>4\.9\.10<\/runtimeVersion><\/configuration>/);
+  assert.ok(out.includes(pluginLevel), 'the plugin-level pin is untouched');
   assert.ok(log.some((e) => e.changes?.[0] === 'munit.runtime=4.9.22 (runtimeVersion property ref)'));
+  assert.equal(warnings(log).length, 1, 'the plugin-level pin is still warned about');
 });
 
 test('an execution-level pin with nothing at the plugin level: plugin level gets the reference, the pin is warned about', () => {
-  const execution = EXECUTIONS(EXECUTION('<runtimeVersion>4.9.0</runtimeVersion>'));
-  const { out, log } = runPlugin(execution);
-  assert.ok(out.includes(execution));
-  assert.equal(count(out.replace(execution, ''), /<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/g), 1);
+  const executions = EXECUTIONS(EXECUTION(PIN('4.9.0')));
+  const { out, log } = runPlugin(executions);
+  assert.ok(out.includes(executions));
+  assert.equal(countRv(out.replace(executions, '')), 1);
   assert.equal(inserted(log).length, 1);
   assert.equal(warnings(log).length, 1);
 });
 
 test('an empty execution-level runtimeVersion is filled in place', () => {
-  const { out, log } = runPlugin(`<configuration>${RV}</configuration>${EXECUTIONS(EXECUTION('<runtimeVersion/>'))}`);
+  const { out, log } = runPlugin(CONFIG(RV) + EXECUTIONS(EXECUTION('<runtimeVersion/>')));
   assert.ok(out.includes(EXECUTIONS(EXECUTION(RV))));
-  assert.equal(count(out, /<runtimeVersion>\$\{app\.runtime\}<\/runtimeVersion>/g), 2);
-  assert.match(inserted(log)[0].changes[0], /\[execution "test"\]$/);
+  assert.equal(countRv(out), 2);
+  assert.equal(inserted(log).length, 0);
+  assert.match(filled(log)[0].changes[0], /\(filled\) \[execution "test"\]$/);
 });
 
 test('an execution without runtimeVersion inherits the plugin level and adds no log entries', () => {
-  const { log } = runPlugin(`<configuration>${RV}</configuration>${EXECUTIONS(EXECUTION('<skipMunitTests>false</skipMunitTests>'))}`);
+  const { log } = runPlugin(CONFIG(RV) + EXECUTIONS(EXECUTION('<skipMunitTests>false</skipMunitTests>')));
   assert.deepEqual(warnings(log), []);
-  assert.ok(log.every((e) => !(e.reason ?? e.changes?.[0] ?? '').includes('execution')));
+  assert.ok(!JSON.stringify(log).includes('execution "'), 'no entry names an execution');
 });
 
 test('a commented-out execution-level pin is ignored', () => {
-  const { log } = runPlugin(`<configuration>${RV}</configuration>${EXECUTIONS(EXECUTION('<!-- <runtimeVersion>4.9.0</runtimeVersion> -->'))}`);
+  const { log } = runPlugin(CONFIG(RV) + EXECUTIONS(EXECUTION(`<!-- ${PIN('4.9.0')} -->`)));
   assert.deepEqual(warnings(log), []);
 });
 
 test('execution labels use Maven\'s "default" id and the block number', () => {
-  const block = PLUGIN(EXECUTIONS(EXECUTION('<runtimeVersion>4.9.0</runtimeVersion>', null)));
+  const block = PLUGIN(EXECUTIONS(EXECUTION(PIN('4.9.0'), null)));
   const { log } = run(POM(`<build><pluginManagement><plugins>${block}</plugins></pluginManagement><plugins>${block}</plugins></build>`));
   assert.deepEqual(
     warnings(log).map((e) => e.reason.match(/\[.*\]$/)[0]),
@@ -286,10 +308,44 @@ test('execution labels use Maven\'s "default" id and the block number', () => {
   );
 });
 
+test('an execution without its own <id> is labeled "default", even with an <id> nested in its configuration', () => {
+  const execution = `<execution><phase>test</phase>${CONFIG(`${PIN('4.9.0')}<x><id>nested</id></x>`)}</execution>`;
+  const { log } = runPlugin(CONFIG(RV) + EXECUTIONS(execution));
+  assert.match(warnings(log)[0].reason, /\[execution "default"\]$/);
+});
+
+test('an execution-level pin with attributes is reported, not treated as absent', () => {
+  const { log } = runPlugin(CONFIG(RV) + EXECUTIONS(EXECUTION('<runtimeVersion combine.self="override">4.9.0</runtimeVersion>')));
+  assert.ok(log.some((e) => e.reason === 'runtimeVersion has an unrecognized shape — left untouched [execution "test"]'));
+});
+
 test('rerunning after execution-level edits applies nothing', () => {
-  const props = '<app.runtime>4.9.16</app.runtime><munit.runtime>4.9.0</munit.runtime>';
-  const executions = EXECUTIONS(EXECUTION('<runtimeVersion>${munit.runtime}</runtimeVersion>', 'a'), EXECUTION('<runtimeVersion/>', 'b'));
-  const first = runPlugin(executions, props);
-  assert.ok(first.log.some((e) => e.status === 'applied'));
-  assert.deepEqual(run(first.out).log.filter((e) => e.status === 'applied'), []);
+  const executions = EXECUTIONS(EXECUTION(MUNIT_RUNTIME_REF, 'a'), EXECUTION('<runtimeVersion/>', 'b'));
+  const first = runPlugin(executions, MUNIT_RUNTIME_PROPS);
+  assert.ok(applied(first.log).length > 0);
+  assert.deepEqual(applied(run(first.out).log), []);
+});
+
+test('multi-line plugin with executions and no <version>: new <configuration> is indented like its siblings', () => {
+  const pom = [
+    '<project>',
+    '  <properties><app.runtime>4.9.16</app.runtime></properties>',
+    '  <build><plugins>',
+    '    <plugin>',
+    '      <artifactId>munit-maven-plugin</artifactId>',
+    '      <executions>',
+    '        <execution>',
+    '          <id>test</id>',
+    '          <configuration>',
+    '            <skipMunitTests>false</skipMunitTests>',
+    '          </configuration>',
+    '        </execution>',
+    '      </executions>',
+    '    </plugin>',
+    '  </plugins></build>',
+    '</project>',
+    '',
+  ].join('\n');
+  const { out } = run(pom);
+  assert.ok(out.includes('      </executions>\n      <configuration>\n        <runtimeVersion>${app.runtime}</runtimeVersion>\n      </configuration>\n    </plugin>'), out);
 });

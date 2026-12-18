@@ -12,8 +12,8 @@
 # switch validator carry the built-in core model).
 # The mule-maven-plugin resolves, by GAV through Maven Resolver:
 #   - the switch VALIDATOR jar (the validate-phase gate) from PUBLIC MuleSoft Nexus (releases);
-#   - each CONNECTOR bundle declared in project-manifest.json from Anypoint EXCHANGE
-#     (the plugin's default repository id `anypoint-exchange-v3`).
+#   - each CONNECTOR bundle declared in project-manifest.json (by groupId:artifactId, with NO
+#     version pinned) from Anypoint EXCHANGE — by default the qax facade, newest SNAPSHOT.
 # The output is a *-mule-application-versionless.jar with META-INF/mule-artifact/artifact.ast inside.
 #
 # NO binaries, validator jar, or connector zips are checked into the skill.
@@ -26,13 +26,18 @@
 #   VERSIONLESS_VALIDATOR_VERSION  validator release to gate with (default: newest release; 0.1.0 if unreachable).
 #   VERSIONLESS_VALIDATOR_REPO     validator repo base URL (default public MuleSoft releases).
 #   CONNECTOR_REPOSITORY_URL / CONNECTOR_REPOSITORY_IDS / CONNECTOR_VERSION_STRATEGY
-#                        connector source. Default: the plugin's Anypoint Exchange repository.
-#                        For a dev build against internal CI snapshots set e.g.
-#                        CONNECTOR_REPOSITORY_URL=<internal snapshots URL>,
-#                        CONNECTOR_REPOSITORY_IDS=versionless-connectors (needs NEXUS_* creds),
-#                        CONNECTOR_VERSION_STRATEGY=LATEST_SNAPSHOT.
-#   MAVEN_SETTINGS       path to YOUR settings.xml, used verbatim. Put your Exchange <server>
-#                        credentials (id anypoint-exchange-v3) there.
+#                        connector source. Default: the qax Anypoint Exchange facade
+#                        (https://maven.qax.anypoint.mulesoft.com/api/v3/maven) with
+#                        CONNECTOR_VERSION_STRATEGY=LATEST_SNAPSHOT — resolves each connector by the
+#                        groupId:artifactId in project-manifest.json (no version pinned) and takes
+#                        the newest published snapshot. Resolved ANONYMOUSLY — qax/prod Exchange
+#                        serve the versionless connector bundle without credentials; this script
+#                        never sends credentials. Override the URL/strategy for a released/prod
+#                        Exchange (e.g. CONNECTOR_VERSION_STRATEGY=LATEST_RELEASE).
+#   MAVEN_SETTINGS       path to YOUR settings.xml, used verbatim. The ONLY way to supply
+#                        credentials: for a credentialed repo, put the <server> (id matching
+#                        CONNECTOR_REPOSITORY_IDS, or anypoint-exchange-v3 for the default
+#                        Exchange) in that settings.xml.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -63,32 +68,19 @@ if [ -z "${VALIDATOR_VERSION}" ]; then
 fi
 
 SETTINGS_ARG=()
-SETTINGS_TMP=""
-BUILD_LOG=""
-cleanup() { [ -n "${SETTINGS_TMP}" ] && rm -f "${SETTINGS_TMP}"; [ -n "${BUILD_LOG}" ] && rm -f "${BUILD_LOG}"; return 0; }
-trap cleanup EXIT
-CONNECTOR_ARGS=()
-if [ -n "${CONNECTOR_REPOSITORY_URL:-}" ]; then
-  # Optional internal connector repo (dev builds). Credentials via ${env.*} so they never hit disk.
-  CONNECTOR_ARGS+=("-DconnectorRepositoryUrl=${CONNECTOR_REPOSITORY_URL}"
-                   "-DconnectorRepositoryIds=${CONNECTOR_REPOSITORY_IDS:-versionless-connectors}")
-  if [ -z "${MAVEN_SETTINGS:-}" ]; then
-    SETTINGS_TMP="$(mktemp -t versionless-settings.XXXXXX.xml)"; chmod 600 "${SETTINGS_TMP}"
-    cat > "${SETTINGS_TMP}" <<XML
-<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
-  <servers>
-    <server>
-      <id>${CONNECTOR_REPOSITORY_IDS:-versionless-connectors}</id>
-      <username>\${env.NEXUS_USERNAME}</username>
-      <password>\${env.NEXUS_PASSWORD}</password>
-    </server>
-  </servers>
-</settings>
-XML
-    SETTINGS_ARG=(-s "${SETTINGS_TMP}")
-  fi
-fi
-[ -n "${CONNECTOR_VERSION_STRATEGY:-}" ] && CONNECTOR_ARGS+=("-DconnectorVersionStrategy=${CONNECTOR_VERSION_STRATEGY}")
+# Connectors resolve from Anypoint Exchange by the groupId:artifactId each project-manifest.json
+# lists — NO version is pinned in the manifest. Default to the qax Exchange facade and take the
+# newest SNAPSHOT it publishes. qax (and prod) Exchange serve the versionless connector bundle and
+# its maven-metadata ANONYMOUSLY — this script never sends credentials. Override the URL for another
+# facade (e.g. prod Exchange once the connectors are released) and CONNECTOR_VERSION_STRATEGY
+# (LATEST_RELEASE / PINNED) for a reproducible build; for a credentialed repo, point MAVEN_SETTINGS
+# at a settings.xml carrying the <server> for CONNECTOR_REPOSITORY_IDS.
+CONNECTOR_REPOSITORY_URL="${CONNECTOR_REPOSITORY_URL:-https://maven.qax.anypoint.mulesoft.com/api/v3/maven}"
+CONNECTOR_REPOSITORY_IDS="${CONNECTOR_REPOSITORY_IDS:-versionless-connectors}"
+CONNECTOR_VERSION_STRATEGY="${CONNECTOR_VERSION_STRATEGY:-LATEST_SNAPSHOT}"
+CONNECTOR_ARGS=("-DconnectorRepositoryUrl=${CONNECTOR_REPOSITORY_URL}"
+                "-DconnectorRepositoryIds=${CONNECTOR_REPOSITORY_IDS}"
+                "-DconnectorVersionStrategy=${CONNECTOR_VERSION_STRATEGY}")
 if [ -n "${MAVEN_SETTINGS:-}" ]; then
   [ -f "${MAVEN_SETTINGS}" ] || { echo "ERROR: MAVEN_SETTINGS not found: ${MAVEN_SETTINGS}" >&2; exit 1; }
   SETTINGS_ARG=(-s "${MAVEN_SETTINGS}")
@@ -97,7 +89,7 @@ fi
 echo "==> Packaging ${PROJECT_DIR}"
 echo "    mule-ast:        ${MAST}"
 echo "    validator:       ${VALIDATOR_VERSION} from ${VALIDATOR_REPO}"
-echo "    connectors:      ${CONNECTOR_REPOSITORY_URL:-Anypoint Exchange (plugin default)}"
+echo "    connectors:      ${CONNECTOR_REPOSITORY_URL} (${CONNECTOR_VERSION_STRATEGY})"
 
 # Keep a copy of the Maven log (outside target/, which `clean` wipes) to check that the switch gate ran.
 BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/versionless-build.XXXXXX")"

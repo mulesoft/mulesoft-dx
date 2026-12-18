@@ -7,7 +7,7 @@
 # Part of build-run-versionless-app skill.
 #
 # Make mule-maven-plugin resolvable by Maven (public Nexus release, or a local build), then pull the
-# build-time native tool (mule-ast) from public Nexus, falling back to the internal Nexus. Idempotent.
+# build-time native tool (mule-ast) from public Nexus. Anonymous; idempotent.
 # Connectors and the switch validator are NOT fetched here: build.sh lets the plugin resolve them
 # (connectors from Anypoint Exchange, the validator from public Nexus).
 #
@@ -63,30 +63,21 @@ else
   esac
 fi
 
-# ---- 2. runtime tools (mule-ast): public Nexus first, internal as fallback --
-# resolve-runtime-tools.sh looks on PUBLIC MuleSoft Nexus (releases) first: RUNTIME_TOOLS_VERSION if you
-# set a release, else the newest release. Only if public has none does it use the internal Nexus
-# snapshot (VPN + NEXUS_* creds). Snapshots are stamped per branch+build; there is no "latest", so the
-# fallback is pinned; override RUNTIME_TOOLS_INTERNAL_VERSION (browse the GAV dir at
-#  $NEXUS_SNAPSHOTS_URL/org/mule/tools/versionless/versionless-runtime-tools/ to find the current one).
-# RUNTIME_TOOLS_VERSION may also be a -SNAPSHOT, which skips the public lookup.
+# ---- 2. runtime tools (descriptor-gen + mule-ast): public Nexus, anonymous --------------------
+# resolve-runtime-tools.sh fetches from the PUBLIC MuleSoft Nexus (releases): RUNTIME_TOOLS_VERSION
+# if you pin a release, else the newest release. No credentials are used. For an unpublished /
+# pre-release build, set RUNTIME_TOOLS_ZIP to a local runtime-tools ZIP (it skips Nexus).
 RUNTIME_TOOLS_VERSION="${RUNTIME_TOOLS_VERSION:-}"
-RUNTIME_TOOLS_INTERNAL_VERSION="${RUNTIME_TOOLS_INTERNAL_VERSION:-}"   # no default: name one only for an internal (VPN) fallback
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
 RESOLVE="${SKILL_DIR}/scripts/resolve-runtime-tools.sh"
 
 [ -x "${RESOLVE}" ] || { echo "ERROR: ${RESOLVE} missing or not executable." >&2; exit 1; }
 
-echo "==> Resolving versionless-runtime-tools (public Nexus first${RUNTIME_TOOLS_INTERNAL_VERSION:+; internal ${RUNTIME_TOOLS_INTERNAL_VERSION} as fallback})"
-if [ -z "${RUNTIME_TOOLS_ZIP:-}" ] && [ -z "${NEXUS_USERNAME:-}" ] && [ ! -f "${HOME}/.netrc" ]; then
-  echo "NOTE: NEXUS_USERNAME is unset and no ~/.netrc. That is fine if public Nexus has the tools;" >&2
-  echo "      otherwise the internal fallback will 401 (export NEXUS_USERNAME/NEXUS_PASSWORD on the VPN," >&2
-  echo "      or set RUNTIME_TOOLS_ZIP to a local runtime-tools ZIP)." >&2
-fi
+echo "==> Resolving versionless-runtime-tools from public Nexus (anonymous)"
 # resolve-runtime-tools.sh picks this host's classifier and unpacks into --out-dir, verifying
-# sha256 and caching the ZIP. It honors RUNTIME_TOOLS_ZIP (local override) and NEXUS_* creds.
+# sha1 and caching the ZIP. It honors RUNTIME_TOOLS_ZIP (local override).
 "${RESOLVE}" ${RUNTIME_TOOLS_VERSION:+--version "${RUNTIME_TOOLS_VERSION}"} \
-  ${RUNTIME_TOOLS_INTERNAL_VERSION:+--internal-version "${RUNTIME_TOOLS_INTERNAL_VERSION}"} --out-dir "${TOOLS_CACHE}"
+  --out-dir "${TOOLS_CACHE}"
 
 # Locate the build-time binary anywhere in the unpacked tree and make it executable (a ZIP does not
 # always preserve the exec bit). The plugin runs only mule-ast: connector descriptors are staged from

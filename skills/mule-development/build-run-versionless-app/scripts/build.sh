@@ -46,7 +46,7 @@ if [ ! -f "${PROJECT_DIR}/pom.xml" ]; then
 fi
 
 # The build binaries live in the cache setup.sh populated; re-locate them here.
-TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
+TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/versionless/build-run-tools"
 DGEN="$(find "${TOOLS_CACHE}" -type f -name descriptor-gen 2>/dev/null | head -1 || true)"
 MAST="$(find "${TOOLS_CACHE}" -type f -name mule-ast 2>/dev/null | head -1 || true)"
 if [ -z "${DGEN}" ] || [ -z "${MAST}" ]; then

@@ -30,7 +30,7 @@ SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Mac carries only descriptor-gen + mule-ast, so deploy/run works on linux-amd64 (or a locally
 # built runtime) — on a darwin host it is out of scope (the "until the build" handover stops at
 # build.sh). This script therefore locates mule-server in the Nexus-tools cache, not a bundled bin/.
-TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
+TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/versionless/build-run-tools"
 SERVER="$(find "${TOOLS_CACHE}" -type f -name mule-server 2>/dev/null | head -1 || true)"
 # The runtime dlopens connectors from this dir at deploy time. Honor a caller-provided
 # MULE_CONNECTOR_DIR; otherwise use the connectors/ dir alongside the resolved server, if any.

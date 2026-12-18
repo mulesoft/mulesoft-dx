@@ -20,7 +20,7 @@ group_path="org/mule/tools/versionless"
 artifact="versionless-validator"
 repo="${VERSIONLESS_VALIDATOR_REPO:-https://repository.mulesoft.org/nexus/content/repositories/releases}"
 dir="$repo/$group_path/$artifact"
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/versionless"
 
 sha1() { if command -v sha1sum >/dev/null; then sha1sum "$1"; else shasum -a 1 "$1"; fi | cut -d' ' -f1; }
 

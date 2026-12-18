@@ -64,7 +64,7 @@ fi
 # if you pin a release, else the newest release. No credentials are used. For an unpublished /
 # pre-release build, set RUNTIME_TOOLS_ZIP to a local runtime-tools ZIP (it skips Nexus).
 RUNTIME_TOOLS_VERSION="${RUNTIME_TOOLS_VERSION:-}"
-TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
+TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/versionless/build-run-tools"
 RESOLVE="${SKILL_DIR}/scripts/resolve-runtime-tools.sh"
 
 [ -x "${RESOLVE}" ] || { echo "ERROR: ${RESOLVE} missing or not executable." >&2; exit 1; }

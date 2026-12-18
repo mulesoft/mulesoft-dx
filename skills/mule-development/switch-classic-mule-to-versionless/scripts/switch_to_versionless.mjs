@@ -50,14 +50,20 @@
 //   node switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]
 //   The script ALWAYS runs the sibling validate-versionless-switch gate first and refuses to switch
 //   (exit 3 blocked, exit 1 gate could not run) — there is NO override; the switch is never performed
-//   without the validator running first. Needs JDK 17+ and the validator jar (public Nexus). The gate
-//   report is written into the project at target/<projectDir>-versionless-switch-report.json (git-ignored),
-//   matching the validate skill's own project-local report — never the OS temp dir.
+//   without the validator running first. Needs JDK 17+ and the validator jar (public Nexus). The
+//   validator jar itself writes its own JSON report (validate.sh's default path,
+//   target/<projectDir>-versionless-validation-report.json); this script never rewrites it. It
+//   writes its OWN switch report, target/<projectDir>-versionless-switch-report.json (not for --dry-run),
+//   which references the validation report and carries only a short `validation` section.
 //   Default projectDir = cwd. Without --stage the switch writes into the source tree;
 //   with --stage it writes into target/versionless-staging/ and leaves source untouched.
 //   --dry-run prints the plan and the manifest it WOULD write, but touches nothing on disk.
 //
-// Output: a JSON report on stdout (see the `report` object below for its fields).
+// Output: a JSON result printed on stdout and saved as the switch report (see above). Keys: result,
+// generatedAt, mode, projectDir, outputDir, validation {summary, status, verdict, blockerCount, validatedAt,
+// validatorReport}, manifest {connectors, added}, switchReport; and, only when non-empty: manifestExclusion,
+// needsReview, pomChanges, warnings. Connectors, components, flags and findings stay in the validator's own
+// report, at `validation.validatorReport`.
 // Manifest connectors are written as { "groupId": "org.mule.versionless.connectors",
 // "artifactId": "<maven-artifactId>" } — the artifactId is the connector's Maven
 // artifactId from the pom dependency (e.g. "mule-http-connector"), the same coordinate
@@ -195,6 +201,76 @@ function loadRuntimeProvided() {
 }
 
 function log(msg) { process.stdout.write(msg + "\n"); }
+
+// Read just the verdict and blocker count from the validator jar's own JSON. The findings are NOT
+// copied: they stay in the jar's report, whose path is returned as `validatorReport`.
+function summarizeValidation(raw, status, validatorReport) {
+  const findings = Array.isArray(raw?.findings) ? raw.findings : [];
+  return {
+    status,                                   // passed | blocked | failed | already-versionless
+    verdict: raw?.verdicts?.strict ?? null,   // SWITCHABLE | NOT_SWITCHABLE (strict profile)
+    blockerCount: raw?.blockerCount ?? findings.filter((f) => f.severity === "BLOCK").length,
+    validatedAt: raw?.startedAt ?? null,      // the validator run's own timestamp
+    validatorReport: raw ? validatorReport : null,
+  };
+}
+
+// One-line human summary of the validation gate for the switch report's `validation` section.
+function validationSummary(v) {
+  switch (v.status) {
+    case "passed": return `Validation passed: ${v.blockerCount} blocker(s), app is switchable.`;
+    case "already-versionless": return "Validation skipped: the pom is already versionless.";
+    case "blocked": return `Validation blocked: ${v.blockerCount} blocker(s); nothing was switched.`;
+    default: return "Validation could not run; nothing was switched.";
+  }
+}
+
+// Print the switch result from the script's internal working state, and (except for --dry-run, which
+// touches nothing on disk) save it as <projectDir>/target/<projectDir>-versionless-switch-report.json.
+// `result` is the headline outcome:
+//   switched | already-versionless | validated (--dry-run: passed, nothing written) | not-switchable | validator-failed | error
+function emit(r, result, code) {
+  const ids = (list) => list.map((d) => d.artifactId);
+  const v = r.validation;
+  const out = {
+    result,
+    generatedAt: new Date().toISOString(),               // when this switch report was produced
+    mode: r.dryRun ? "dry-run" : (r.staged ? "staged" : "in-place"),
+    projectDir: r.projectDir,                            // the Mule project the switch ran on
+    outputDir: r.staged ? r.stagingDir : r.projectDir,   // where pom.xml + project-manifest.json are written
+  };
+  if (v) {
+    // Short gate summary only; connectors, components, flags and findings stay in the validator's own report.
+    out.validation = { summary: validationSummary(v), status: v.status, verdict: v.verdict, blockerCount: v.blockerCount, validatedAt: v.validatedAt, validatorReport: v.validatorReport };
+  }
+  out.manifest = { connectors: ids(r.connectors), added: r.newlyAdded.map((d) => d.version ? `${d.artifactId}@${d.version}` : d.artifactId) };  // version is not kept in the manifest, so record it here
+  // Only sections with something in them are printed, so an empty list never has to be explained.
+  if (r.manifestExclusion.length) out.manifestExclusion = ids(r.manifestExclusion);  // runtime-provided: removed from pom, NOT in manifest
+  const review = {};
+  if (r.declaredButUnused.length) review.unusedConnectors = ids(r.declaredButUnused);          // real connectors never used in src/main/mule: not manifested
+  if (r.appOrDomainDependencies.length) review.appsAndDomains = ids(r.appOrDomainDependencies); // Mule app/domain packaged as a plugin: left in pom
+  if (r.unclassified.length) review.unknownPackaging = ids(r.unclassified);                     // pom not in local Maven repo, namespace unused: classify manually
+  if (Object.keys(review).length) out.needsReview = review;
+  const pomChanges = [...r.pomEdits.map((e) => `commented out ${e}`), ...r.pomVersionlessChanges];
+  if (pomChanges.length) out.pomChanges = pomChanges;
+  if (r.warnings.length) out.warnings = r.warnings;
+  if (r.manifestPreview) out.manifestPreview = r.manifestPreview;
+  if (!r.dryRun) {
+    // Under target/ (git-ignored; excluded from the staged copy), next to the validation report.
+    const switchReport = join(r.projectDir, "target", `${basename(r.projectDir)}-versionless-switch-report.json`);
+    try {
+      mkdirSync(dirname(switchReport), { recursive: true });
+      out.switchReport = switchReport;
+      writeFileSync(switchReport, JSON.stringify(out, null, 2) + "\n", "utf8");
+    } catch (e) {
+      delete out.switchReport;
+      (out.warnings = out.warnings || []).push(`Could not write the switch report: ${e.message}`);
+    }
+  }
+  const text = JSON.stringify(out, null, 2);
+  log(text);
+  process.exit(code);
+}
 
 // Root of the local Maven repository where resolved dependency POMs live. Honors a
 // MAVEN_LOCAL_REPO override (used by tests); defaults to the standard ~/.m2/repository.
@@ -521,7 +597,7 @@ function main() {
     declaredButUnused: [],  // CONFIRMED connectors (packaging mule-extension) whose namespace is NOT used in src/main/mule — dropped from the manifest; child-pom ones commented out of the pom, parent-pom ones left in place
     appOrDomainDependencies: [], // deps that are a Mule application/domain packaged as a mule-plugin (packaging mule-application/mule-domain) — NOT connectors: left in place and never written to the manifest
     unclassified: [],       // mule-plugin deps whose packaging could not be read (pom not in local repo) AND whose namespace is not used — left in place, not manifested, reported for manual classification
-    manifestExcluded: [],   // runtime-provided modules (e.g. APIkit) commented out of the child pom but intentionally NOT written to the manifest
+    manifestExclusion: [],   // runtime-provided modules (e.g. APIkit) commented out of the child pom but intentionally NOT written to the manifest
     skipped: [],
     xmlPrefixes: [],
     pomEdits: [],
@@ -529,14 +605,14 @@ function main() {
     warnings: [],
     dryRun,
     wrote: false,
-    gate: null,            // switchability gate result: { status: passed|blocked|failed-closed, exitCode, reportPath }
+    validation: null,      // the validator's verdict and blocker count (summarizeValidation)
+    manifestPreview: null, // --dry-run only: the manifest that WOULD be written
   };
 
   const childPomPath = join(projectDir, "pom.xml");
   if (!existsSync(childPomPath)) {
     report.warnings.push(`No pom.xml found at ${childPomPath} — not a Mule project root.`);
-    log(JSON.stringify(report, null, 2));
-    process.exit(1);
+    emit(report, "error", 1);
   }
   report.pomPath = childPomPath;
 
@@ -545,33 +621,32 @@ function main() {
   // without the validator running first.
   {
     const validateSh = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "validate-versionless-switch", "scripts", "validate.sh");
-    // Project-local report under target/ (git-ignored, and excluded from the staged copy),
-    // matching the validate skill's own default report location — never the OS temp dir.
-    const reportDir = join(projectDir, "target");
-    const reportPath = join(reportDir, `${basename(projectDir)}-versionless-switch-report.json`);
-    try { mkdirSync(reportDir, { recursive: true }); } catch { /* validate.sh also mkdirs it; non-fatal */ }
+    // The validator jar writes its own report at validate.sh's default path (under target/, which is
+    // git-ignored and excluded from the staged copy). This script only reads it; it never rewrites or deletes it.
+    const rawPath = join(projectDir, "target", `${basename(projectDir)}-versionless-validation-report.json`);
     if (!existsSync(validateSh)) {
-      report.gate = { status: "failed-closed", exitCode: null, reportPath: null };
+      report.validation = summarizeValidation(null, "failed", null);
       report.warnings.push(`Switchability gate cannot run: ${validateSh} not found. Install the full mule-development plugin, then re-run.`);
-      log(JSON.stringify(report, null, 2));
-      process.exit(1);
+      emit(report, "validator-failed", 1);
     }
-    const r = spawnSync("bash", [validateSh, projectDir, "--out", reportPath], { encoding: "utf8" });
+    try { rmSync(rawPath, { force: true }); } catch { /* best effort: avoids reading a stale report from an earlier run */ }
+    const r = spawnSync("bash", [validateSh, projectDir], { encoding: "utf8" });
     const code = r.status;
+    let raw = null;
+    try { raw = JSON.parse(readFileSync(rawPath, "utf8")); } catch { /* no report: validator failed, or the pom is already versionless */ }
     if (code === 0) {
-      // An already-versionless pom: the validator prints ALREADY VERSIONLESS and writes no report, so do
-      // not point at a stale one from an earlier run. The switch below is then a no-op re-run.
-      report.gate = /ALREADY VERSIONLESS/.test(String(r.stdout || ""))
-        ? { status: "already-versionless", exitCode: 0, reportPath: null }
-        : { status: "passed", exitCode: 0, reportPath };
+      // An already-versionless pom: the validator prints ALREADY VERSIONLESS and writes no report.
+      // The switch below is then a no-op re-run.
+      const already = /ALREADY VERSIONLESS/.test(String(r.stdout || ""));
+      report.validation = summarizeValidation(raw, already ? "already-versionless" : "passed", rawPath);
+      report.alreadyVersionless = already;
     } else {
       const blocked = code === 3;
-      report.gate = { status: blocked ? "blocked" : "failed-closed", exitCode: code, reportPath };
+      report.validation = summarizeValidation(raw, blocked ? "blocked" : "failed", rawPath);
       report.warnings.push(blocked
-        ? `NOT SWITCHABLE: the validator reports blockers. Nothing was written. Details: ${reportPath}. Fix the app, then re-run.`
+        ? `NOT SWITCHABLE: the validator reports ${report.validation.blockerCount} blocker(s) (findings are in the validator report at validation.validatorReport). Nothing was written. Fix the app, then re-run.`
         : `Switchability could not be verified (validator exit ${code}). Nothing was written. ${String(r.stderr || r.stdout || "").trim().split("\n").slice(-3).join(" | ")} Fix the environment (e.g. install JDK 17+ or restore network access to the public Nexus), then re-run.`);
-      log(JSON.stringify(report, null, 2));
-      process.exit(blocked ? 3 : 1);
+      emit(report, blocked ? "not-switchable" : "validator-failed", blocked ? 3 : 1);
     }
   }
 
@@ -677,7 +752,7 @@ function main() {
       // Runtime-provided module (e.g. APIkit): comment its dependency out of the child
       // pom like a migrated connector, but keep it OUT of the manifest — the versionless
       // runtime provides it, so recording it as a manifest connector would be wrong.
-      report.manifestExcluded.push({ groupId: d.groupId, artifactId: d.artifactId, resolvedFrom: d.resolvedFrom });
+      report.manifestExclusion.push({ groupId: d.groupId, artifactId: d.artifactId, resolvedFrom: d.resolvedFrom });
       if (d.resolvedFrom === "child") migratedKeys.add(ga);
       else report.warnings.push(`${ga} is excluded from the manifest (runtime-provided) but declared in a parent POM (${d.resolvedFrom}); the dependency is left in place — comment it out in the parent manually if desired.`);
       continue;
@@ -743,8 +818,7 @@ function main() {
   if (existing.parseError) {
     // A same-named file we don't recognise as our manifest — refuse to clobber it.
     report.warnings.push(`Existing ${MANIFEST_FILE_NAME} ${existing.parseError} — refusing to overwrite. Remove or fix it, then re-run.`);
-    log(JSON.stringify(report, null, 2));
-    process.exit(1);
+    emit(report, "error", 1);
   }
   report.existingRetained = existing.names;
 
@@ -774,7 +848,7 @@ function main() {
   // (packaging + mule-maven-plugin version). Both passes operate on the raw pom text.
   const rawPom = readFileSync(childPomPath, "utf8");
   const excludedChildKeys = new Set(
-    report.manifestExcluded.filter((e) => e.resolvedFrom === "child").map((e) => `${e.groupId}:${e.artifactId}`)
+    report.manifestExclusion.filter((e) => e.resolvedFrom === "child").map((e) => `${e.groupId}:${e.artifactId}`)
   );
   const { text: commentedPom, edits, warnings: pomWarnings } = commentOutDeps(rawPom, migratedKeys, excludedChildKeys, unusedKeys);
   report.pomEdits = edits;
@@ -785,8 +859,8 @@ function main() {
   const pomChanged = newPom !== rawPom;
 
   if (dryRun) {
-    log(JSON.stringify({ ...report, manifestPreview: manifestDoc }, null, 2));
-    process.exit(0);
+    report.manifestPreview = manifestDoc;
+    emit(report, "validated", 0);
   }
 
   // Materialize a pristine copy of the project into the staging dir (fresh each run, so
@@ -809,8 +883,7 @@ function main() {
       }
     } catch (e) {
       report.warnings.push(`Failed to stage project copy at ${stagingDir}: ${e.message}`);
-      log(JSON.stringify(report, null, 2));
-      process.exit(1);
+      emit(report, "error", 1);
     }
   }
 
@@ -825,8 +898,7 @@ function main() {
     if (manifestText !== currentManifestText) writeFileSync(stagedManifestPath, manifestText, "utf8");
   } catch (e) {
     report.warnings.push(`Failed to write ${stagedManifestPath}: ${e.message}`);
-    log(JSON.stringify(report, null, 2));
-    process.exit(1);
+    emit(report, "error", 1);
   }
   try {
     // Write the pom when anything changed: connector deps commented out AND/OR the
@@ -837,12 +909,10 @@ function main() {
     if (pomChanged) writeFileSync(stagedPomPath, newPom, "utf8");
   } catch (e) {
     report.warnings.push(`Manifest written, but failed to update ${stagedPomPath}: ${e.message}`);
-    log(JSON.stringify(report, null, 2));
-    process.exit(1);
+    emit(report, "error", 1);
   }
   report.wrote = true;
-  log(JSON.stringify(report, null, 2));
-  process.exit(0);
+  emit(report, report.alreadyVersionless ? "already-versionless" : "switched", 0);
 }
 
 main();

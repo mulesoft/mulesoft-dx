@@ -77,12 +77,13 @@ switchability** — it runs the switch validator (the sibling
 `validate-versionless-switch` skill) and, when blockers are found, stops before writing
 anything. The gate is **enforced by the script itself**: `switch_to_versionless.mjs`
 runs the sibling `validate.sh` before planning or writing, and exits `3` (blocked) or `1`
-(validator could not run) with nothing written. The result is in the report's `gate` field
-(`passed` / `blocked` / `failed-closed`, or `already-versionless` with no report when the pom is already switched — a re-run is then a no-op). **There is no override — the switch is never
-performed without the validator running first.** The validator writes its report into the
-project at `target/<projectDir>-versionless-switch-report.json` (git-ignored, under
-`target/`) — the **same project-local location the validate skill uses**, never the OS temp
-dir.
+(validator could not run) with nothing written. The result is in the printed result's `validation.status`
+(`passed` / `blocked` / `failed`, or `already-versionless` when the pom is already switched — a re-run is then a no-op) and in the headline `result`. **There is no override — the switch is never
+performed without the validator running first.** The validator jar writes its own **validation report**
+(`target/<projectDir>-versionless-validation-report.json`, git-ignored), which holds the connectors, components, feature
+flags and findings. The switch script writes a separate **switch report**
+(`target/<projectDir>-versionless-switch-report.json`) with what the switch did, plus a short `validation` section that
+points to the validation report as `validation.validatorReport`.
 
 By default the edits below land **in the source tree**. With `--stage`, the script instead
 copies the project into `target/versionless-staging/` (excluding `target/` and `.git/`) and
@@ -100,15 +101,15 @@ passes it:
    - `mule-application` / `mule-domain` → a Mule app/domain packaged as a plugin (consumed
      via `<import>`/`<flow-ref>`, contributing no namespace) — **not a connector**: left in
      place in the pom and never written to `project-manifest.json` (reported under
-     `appOrDomainDependencies[]`).
+     `needsReview.appsAndDomains[]`).
    - pom **not resolvable** in the local repo → packaging unknown → **fall back** to the
      XML used-in-code heuristic (below). If still unresolved it is left in place and
-     reported under `unclassified[]` for manual review — never commented out.
+     reported under `needsReview.unknownPackaging[]` for manual review — never commented out.
 
    A confirmed connector is written to the manifest only when it is **actually used in the
    app's Mule code** (its XML namespace appears in `src/main/mule`). A confirmed connector
    that is declared but **not** referenced is dropped from the manifest; if it is in the
-   **child** pom it is also commented out there (recorded in `declaredButUnused[]`), while a
+   **child** pom it is also commented out there (recorded in `needsReview.unusedConnectors[]`), while a
    parent-pom one is left in place (parent POMs are never edited). Test-scoped mule-plugins
    (MUnit tooling) are skipped. **Runtime-provided modules** — APIkit,
    validation, json-logger and the others listed in the validator's `runtime-provided.json`
@@ -201,11 +202,11 @@ under the skill's base directory (the "skill is now active" message in Cline/Vib
 
 | Script | Purpose | Output |
 | --- | --- | --- |
-| `scripts/switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]` | The whole switch (**always** gated on the validator — no override): reads the pom + Mule XML and writes the `project-manifest.json` + versionless `pom.xml` (comments out connector deps, sets versionless packaging + mule-maven-plugin version). By default it edits the source tree in place. `--stage` writes into a copy under `target/versionless-staging/` instead, leaving source untouched. `--dry-run` plans only, writes nothing. | JSON report on stdout (and, unless `--dry-run`, the rewritten pom + manifest — in source, or under `target/versionless-staging/` with `--stage`) |
+| `scripts/switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]` | The whole switch (**always** gated on the validator — no override): reads the pom + Mule XML and writes the `project-manifest.json` + versionless `pom.xml` (comments out connector deps, sets versionless packaging + mule-maven-plugin version). By default it edits the source tree in place. `--stage` writes into a copy under `target/versionless-staging/` instead, leaving source untouched. `--dry-run` plans only, writes nothing. | JSON result on stdout, saved as `target/<projectDir>-versionless-switch-report.json` unless `--dry-run` (and, unless `--dry-run`, the rewritten pom + manifest — in source, or under `target/versionless-staging/` with `--stage`) |
 
 To build the app into a jar, this skill calls the sibling **build-run-versionless-app**
 skill's `scripts/build.sh <dir>`. `build.sh` takes only a directory (it has no `--stage` option):
-pass the project root for an in-place switch, or the staging dir (`report.stagingDir`, i.e.
+pass the project root for an in-place switch, or the staging dir (`outputDir`, i.e.
 `<projectDir>/target/versionless-staging`) when the switch was run with `--stage`.
 
 ## Workflow
@@ -220,14 +221,14 @@ pass the project root for an in-place switch, or the staging dir (`report.stagin
    `project-manifest.json` and never commented out of the pom. When the dependency pom is
    not in the local repo the packaging is unknown and the script falls back to the XML
    used-in-code heuristic; a candidate it still cannot confirm is **left in place** and
-   reported under `unclassified[]`, never commented out. (A `mule-domain` *classifier* on a
+   reported under `needsReview.unknownPackaging[]`, never commented out. (A `mule-domain` *classifier* on a
    block is also a belt-and-braces guard: such a block is never commented out even on a GA
    collision with a migrated connector.)
 1. **The manifest artifactId is the pom's, never invented.** Each connector's manifest
    `artifactId` is copied verbatim from its pom `<dependency>` — never hand-write a
    different value. The XML prefix is derived purely to decide whether a *confirmed*
    connector is used; a confirmed connector whose prefix is not found lands in
-   `declaredButUnused[]` and is **dropped** from the manifest. If such a connector really
+   `needsReview.unusedConnectors[]` and is **dropped** from the manifest. If such a connector really
    is used (its real XML prefix differs from what the artifactId implied), that is a false
    drop — reconcile it against the app's XML before accepting the result, rather than
    assuming the drop was correct.
@@ -265,7 +266,7 @@ validator reports and gates on the **full** seven-axis set by default (see the s
 note below for why):
 
 ```bash
-<validate-skill-dir>/scripts/validate.sh <projectDir> --out "<projectDir>/target/<app>-versionless-switch-report.json"
+<validate-skill-dir>/scripts/validate.sh <projectDir>
 ```
 
 `<validate-skill-dir>` is the sibling skill folder (…/mule-versionless/`validate-versionless-switch`).
@@ -308,12 +309,14 @@ only"; that rule was removed upstream and is gone from the current validator.) E
 extended-axis BLOCK the gate now reports is real — do not wave any through; the only path
 past one is to fix the app and re-run (there is no override).
 
-The gate report is written into the project at
-`<projectDir>/target/<app>-versionless-switch-report.json` — the **same git-ignored,
-project-local location the validate skill uses** (under `target/`, which is excluded from
-the staged copy), never the OS temp dir. It is left in place after the switch, exactly like
-the validate skill's own report; when the gate blocks or fails closed it holds the blocker
-detail the user needs to fix the app.
+Two reports, both under `<projectDir>/target/` (git-ignored, excluded from the staged copy):
+
+- **Validation report** — `<app>-versionless-validation-report.json`, written by the validator jar. It holds the
+  connectors, components, feature flags, verdicts and every finding.
+- **Switch report** — `<app>-versionless-switch-report.json`, written by the switch script (not for `--dry-run`),
+  with a `generatedAt` timestamp. Its `validation` section is short — `summary` (e.g. "Validation passed: 0 blocker(s), app is
+  switchable."), `status`, `verdict`, `blockerCount`, `validatedAt` and `validatorReport` (the path to the validation
+  report). When the gate blocks, read the blocker detail from the validation report.
 
 **If the validator sibling, a JDK 17+ or the validator jar is absent**, the gate cannot
 run. State that plainly and stop — the switch is **never** performed without the validator
@@ -334,39 +337,37 @@ Run the script in dry-run mode to see exactly what will change, writing nothing:
 node <skill-dir>/scripts/switch_to_versionless.mjs <projectDir> [--stage] --dry-run
 ```
 
-Read the JSON report:
+Read the JSON result the script prints on stdout (the same content is saved as the switch report, whose path is `switchReport`; `--dry-run` saves nothing):
 
-- **`staged`** — `true` when `--stage` will write into a staged copy; `false` when the source tree will be edited in place.
-- **`stagingDir`** — where the staged versionless copy will be written (`<projectDir>/target/versionless-staging`), or `null` when editing source in place.
-- **`connectors[]`** — the final, merged manifest (each `{ groupId, artifactId }`, artifactId = the pom's Maven artifactId): retained + newly added.
-- **`existingRetained[]`** — connector artifactIds carried over from a manifest found in source.
-- **`newlyAdded[]`** — connectors (packaging `mule-extension`, or used-in-code when packaging was unknown) migrated on this run and commented out of the child pom; empty means the source declares no new connectors.
-- **`declaredButUnused[]`** — **confirmed** connectors (packaging `mule-extension`) whose namespace is not used in `src/main/mule`; dropped from the manifest. Child-pom ones are commented out of the pom; parent-pom ones are left in place (parent POMs are not edited).
-- **`appOrDomainDependencies[]`** — deps that are a Mule **application/domain packaged as a `mule-plugin`** (packaging `mule-application`/`mule-domain`); **not** connectors — left in place in the pom and never written to the manifest.
-- **`unclassified[]`** — mule-plugin deps whose packaging could not be read (their `.pom` is not in the local Maven repo) **and** whose namespace is not used; left in place, not manifested, reported for manual classification. Resolve dependencies (`mvn dependency:resolve`) and re-run for authoritative classification.
-- **`manifestExcluded[]`** — runtime-provided modules (e.g. `mule-apikit-module`, `mule-validation-module`, `json-logger`; `runtimeProvidedSource` names the list used) that are commented out of the pom but intentionally **not** written to the manifest.
-- **`skipped[]`** — test-scoped mule-plugins that are intentionally excluded.
-- **`xmlPrefixes[]`** — the connector namespaces actually used in the app's Mule XML (the "used in code" set).
-- **`pomEdits[]`** — the dependency blocks that will be commented out in the pom.
-- **`pomVersionlessChanges[]`** — the packaging + mule-maven-plugin version edits that will be applied to the pom (empty if already versionless).
+- **`result`** — the headline outcome: `switched`, `already-versionless`, `validated` (`--dry-run`: validator passed, nothing written), `not-switchable` (validator blockers), `validator-failed`, or `error`.
+- **`mode`** — `in-place`, `staged` (`--stage`) or `dry-run`. **`projectDir`** — the project the switch ran on. **`outputDir`** — where `pom.xml` and `project-manifest.json` are written (the project root, or `<projectDir>/target/versionless-staging` with `--stage`). 
+- **`generatedAt`** — timestamp of this report.
+- **`validation`** — a short gate summary: `summary` (one line, e.g. "Validation passed"), `status`, `verdict`, `blockerCount`, `validatedAt` (the validator run's timestamp) and `validatorReport` (path of the validation report, which holds the connectors, components, flags and findings).
+- **`manifest.connectors[]`** — artifactIds in the final `project-manifest.json`; **`manifest.added[]`** — the ones moved in on this run, as `artifactId@version` (the manifest itself drops versions) (empty means the source declares no new connectors).
+
+Sections below appear **only when they have entries**:
+
+- **`manifestExclusion[]`** — runtime-provided modules (e.g. `mule-apikit-module`, `mule-validation-module`, `json-logger`) removed from the pom but intentionally **not** written to the manifest; the runtime supplies them.
+- **`needsReview`** — dependencies to check by hand: **`unusedConnectors[]`** (real connectors whose namespace is not used in `src/main/mule`; dropped from the manifest, child-pom ones commented out), **`appsAndDomains[]`** (a Mule app/domain packaged as a `mule-plugin`; not a connector, left in the pom) and **`unknownPackaging[]`** (pom not in the local Maven repo and namespace unused; left in place — run `mvn dependency:resolve` and re-run).
+- **`pomChanges[]`** — dependency blocks commented out, plus the packaging and mule-maven-plugin version edits.
 - **`warnings[]`** — unresolved versions, parent-declared connectors, unused deps, a parent pom outside the project root (under `--stage`), or a packaging/plugin edit that must be done manually (e.g. the plugin version lives in a parent pom).
 
-Review **`declaredButUnused[]`**: each entry is a *confirmed* connector (packaging
+Review **`needsReview.unusedConnectors[]`**: each entry is a *confirmed* connector (packaging
 `mule-extension`) whose namespace was not found in `src/main/mule` — either genuinely
 unused, or used under an XML prefix that differs from the one derived from its artifactId
 (a false "unused" reading). It has been dropped from the manifest and (child pom) commented
-out. Cross-check against `xmlPrefixes[]`; if a listed entry IS used, add it to the manifest
+out. Cross-check against the namespaces used in `src/main/mule`; if a listed entry IS used, add it to the manifest
 manually (as `{ groupId: "org.mule.versionless.connectors", artifactId: "<its-pom-artifactId>" }`)
-and restore its dependency. Also review **`unclassified[]`** (packaging unknown — resolve
-dependencies and re-run) and confirm **`appOrDomainDependencies[]`** entries really are
+and restore its dependency. Also review **`needsReview.unknownPackaging[]`** (packaging unknown — resolve
+dependencies and re-run) and confirm **`needsReview.appsAndDomains[]`** entries really are
 app/domain-as-plugin deps, which correctly stay as ordinary pom dependencies.
 
 ### Step 4: Get confirmation, then switch
 
 **[GATE] Show the user the plan from Step 3 — the connectors to migrate, the manifest
 that will be written, the pom dependencies that will be commented out, the
-packaging / plugin-version edits (`pomVersionlessChanges[]`), and whether it writes to the
-source tree or stages (`staged` / `stagingDir`) — and WAIT for explicit approval before
+packaging / plugin-version edits (`pomChanges[]`), and whether it writes to the
+source tree or stages (`mode` / `outputDir`) — and WAIT for explicit approval before
 writing anything.** This gate matters most in the default (in-place) mode, where the
 source `pom.xml` is rewritten; under `--stage` it mainly guards against a surprise staged
 build, since source is never touched.
@@ -387,8 +388,8 @@ untouched.
 ### Step 5: Verify, then build if asked
 
 Confirm the result against the tree the switch wrote. In the default mode that is the
-**source** tree; under `--stage` it is the staged tree at `report.stagingDir`. Below,
-`<outDir>` means the source root by default, or `stagingDir` with `--stage`:
+**source** tree; under `--stage` it is the staged tree at `outputDir`. Below,
+`<outDir>` means the source root by default, or `outputDir` with `--stage`:
 
 - Read `<outDir>/project-manifest.json` and check it matches the planned connectors.
 - Read `<outDir>/pom.xml` and confirm: each migrated connector block is wrapped in
@@ -431,13 +432,10 @@ were moved, which were skipped and why, any connector whose version could not be
 (written as `version: null`), any parent-declared connectors left in place, and — if you
 built — the jar path. State plainly if anything needs manual follow-up.
 
-The validator's gate report stays in place at
-`<projectDir>/target/<app>-versionless-switch-report.json` — it is written under
-`target/` (git-ignored, and excluded from the staged copy), the **same project-local
-location the validate skill uses**, so there is nothing to clean up. Leave it as the
-project's switchability record; `target/` is not tracked. (The gate always runs against the
-source `projectDir`, so the report lives under the source `target/` even when you switch
-with `--stage`.)
+The only report on disk is the validator jar's own, at
+`<projectDir>/target/<app>-versionless-validation-report.json` (git-ignored, excluded from the staged copy), so there is
+nothing to clean up. The gate always runs against the source `projectDir`, so it lives under the source `target/`
+even with `--stage`.
 
 ## Best Practices
 
@@ -450,14 +448,14 @@ with `--stage`.)
 - **Resolve dependencies first for authoritative classification.** The connector/non-connector
   call is made from each dependency's own `.pom` in the local Maven repo. ✅ Run the app's
   build or `mvn dependency:resolve` before switching so every `mule-plugin` dep's pom is
-  present — then nothing lands in `unclassified[]`. ❌ Don't trust a run with a large
-  `unclassified[]`; those deps fell back to the XML heuristic and were left in place.
-- **Reconcile false drops.** ✅ When a connector in `declaredButUnused[]` IS actually used
+  present — then nothing lands in `needsReview.unknownPackaging[]`. ❌ Don't trust a run with a large
+  `needsReview.unknownPackaging[]`; those deps fell back to the XML heuristic and were left in place.
+- **Reconcile false drops.** ✅ When a connector in `needsReview.unusedConnectors[]` IS actually used
   (its real XML prefix differs from the one derived from its artifactId, e.g.
   `mule-objectstore-connector` → `os`), add `{ groupId:
   "org.mule.versionless.connectors", artifactId: "<its-pom-artifactId>" }` to the manifest
   and restore its (commented-out) dependency. ❌ Don't accept a drop without checking
-  `xmlPrefixes[]`. ✅ Leave `appOrDomainDependencies[]` entries as ordinary pom dependencies —
+  the namespaces used in `src/main/mule`. ✅ Leave `needsReview.appsAndDomains[]` entries as ordinary pom dependencies —
   they are correctly not manifest entries.
 - **Empty is valid.** ✅ A core-only app correctly produces an empty `connectors`
   array — it is still versionless. Don't treat that as an error.
@@ -470,18 +468,18 @@ wrong directory. Pass the folder that contains `pom.xml`.
 **A connector has `version: null` in the manifest:** its version lives in a parent
 POM or BOM not readable on disk. This is fine for versionless resolution (the version is
 dropped anyway — only the groupId/artifactId are recorded), but make the parent available
-and re-run if you want the version resolved for the report.
+and re-run if you want the version resolved.
 
 **A connector is missing from the manifest:** first confirm it is declared with
 `<classifier>mule-plugin</classifier>` and is not `<scope>test</scope>` (test-scoped
-plugins are intentionally skipped). Check `manifestExcluded[]` — runtime-provided
+plugins are intentionally skipped). Check `manifestExclusion[]` — runtime-provided
 modules such as `mule-apikit-module`, `mule-validation-module` or `json-logger` are commented out of the pom but intentionally kept
 out of the manifest (the runtime supplies them), so this is expected. Check
-`appOrDomainDependencies[]` — if it is a Mule app/domain packaged as a `mule-plugin`
+`needsReview.appsAndDomains[]` — if it is a Mule app/domain packaged as a `mule-plugin`
 (`<packaging>mule-application</packaging>`/`mule-domain`, consumed via `<import>`/`<flow-ref>`),
-it is correctly absent from the manifest. Check `unclassified[]` — its `.pom` was not in the
+it is correctly absent from the manifest. Check `needsReview.unknownPackaging[]` — its `.pom` was not in the
 local Maven repo, so it fell back to the XML heuristic and was left in place; run
-`mvn dependency:resolve` and re-run. Otherwise check `declaredButUnused[]` — it is a
+`mvn dependency:resolve` and re-run. Otherwise check `needsReview.unusedConnectors[]` — it is a
 confirmed connector whose namespace was not found in `src/main/mule`, so it was dropped
 (and, if in the child pom, commented out). If it really is used, its XML prefix differs
 from the one derived from its artifactId; add it to the manifest manually
@@ -490,7 +488,7 @@ and restore the dependency. For a genuine app/domain-as-plugin, leave it as an
 ordinary pom dependency.
 
 **A dependency was not commented out:** it is declared in a parent POM (the script only
-edits the child pom), it is an `appOrDomainDependencies[]` or `unclassified[]` entry
+edits the child pom), it is an `needsReview.appsAndDomains[]` or `needsReview.unknownPackaging[]` entry
 (deliberately left in place), or the block contained a nested comment — check `warnings[]`.
 Comment it out manually only once you have confirmed it is a used connector (not a Mule
 app/domain-as-plugin dependency).

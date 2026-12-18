@@ -139,16 +139,17 @@ extract_runtime_provided() {
 }
 extract_runtime_provided
 
-# Default report location: for a project dir, write under <project>/target/ (git-ignored, and skipped by the
-# staged switch) so a read-only pre-check does not leave an untracked file in the source tree. For a jar the
-# validator's own default (next to the jar) is kept. An explicit --out always wins.
+# The report NAME is the validator jar's own default (<name>-versionless-validation-report.json). Only for a
+# project dir do we redirect the LOCATION to <project>/target/ (git-ignored, and skipped by the staged switch)
+# so a read-only pre-check leaves no untracked file in the source tree. A jar's report goes next to the jar,
+# which is the jar's own default, so nothing is passed. An explicit --out always wins.
 args=("$@")
 has_out=0
 for a in "${args[@]}"; do [[ "$a" == "--out" || "$a" == --out=* ]] && has_out=1; done
 if ((has_out == 0)) && [[ -n "${args[0]:-}" && -d "${args[0]}" ]]; then
   proj="$(cd "${args[0]}" && pwd)"
   mkdir -p "$proj/target"
-  args+=(--out "$proj/target/$(basename "$proj")-versionless-switch-report.json")
+  args+=(--out "$proj/target/$(basename "$proj")-versionless-validation-report.json")
 fi
 
 exec "$java_bin" -jar "$jar" "${args[@]}"

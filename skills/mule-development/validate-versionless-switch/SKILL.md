@@ -31,7 +31,8 @@ metadata:
 
 This skill runs the versionless switch validator on a classic Mule 4 app. It tells
 whether the app can switch to versionless, and if not, what blocks it. It is a
-**read-only pre-check**: it reads the app and writes one report file. It does not
+**read-only pre-check**: it reads the app and runs the validator jar. The jar writes one
+JSON report file; this skill adds no report logic of its own. It does not
 change the app.
 
 The validator jar holds its capability data: the versionless runtime's supported
@@ -144,7 +145,7 @@ Options (all pass through to the jar):
 
 | Option | Effect |
 | --- | --- |
-| `--out <file>` | report path; default `<project-dir>/target/<dir-name>-versionless-switch-report.json` (under `target/` so the check leaves no untracked file in the source tree), or `<jar-dir>/<jar-name>-versionless-switch-report.json` for a jar |
+| `--out <file>` | report path; default `<project-dir>/target/<dir-name>-versionless-validation-report.json` (under `target/` so the check leaves no untracked file in the source tree), or `<jar-dir>/<jar-name>-versionless-validation-report.json` for a jar |
 | `--profile strict\|acb` | gate profile; default `strict` |
 | `--include-info` | also write INFO findings to the report; the gate does not change |
 | `--app-id <id>` | put an app id in the report, for pipelines that collect many reports |
@@ -165,9 +166,9 @@ Use the **exit code** to decide, not the text:
 Give **three things only**, in prose: the verdict, the blocker count and the report
 path.
 
-> **Not switchable — 8 blockers.** Full report: `<path>/<app>-versionless-switch-report.json`
+> **Not switchable — 8 blockers.** Full report: `<path>/<app>-versionless-validation-report.json`
 
-> **Switchable — 0 blockers.** Full report: `<path>/<app>-versionless-switch-report.json`
+> **Switchable — 0 blockers.** Full report: `<path>/<app>-versionless-validation-report.json`
 
 **Do not show the findings in chat.** No tables, no lists of findings, no
 remediation section. The findings are in the JSON report. Show finding details only

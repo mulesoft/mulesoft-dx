@@ -96,7 +96,7 @@ It prints an **Available endpoints** block with each router's URL. Details, flag
 
 Prompt text is hidden in the UI by default. To show it, restart `run-local` with `CONTROL_CENTER_INCLUDE_PROMPT=true`.
 
-For a **deployed** router there is no live control center; download the gateway log and use `model-router view-logs` (see the `model-router` skill).
+For a **deployed** router there is no live control center. Redeploy with `DEBUG_EXECUTION=true` (after the deploy approval gate), download the gateway log and run `model-router view-logs <file>`; then redeploy without the flag. Steps: `references/cli.md` § Debug a deployed model router.
 
 ### 7. Publish and deploy
 

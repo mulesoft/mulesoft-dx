@@ -43,7 +43,7 @@ Pick the recipe by symptom.
 | Classifier-based routing misbehaves | Check `minScore`, that the classifier `service` is reachable (`failClosed` decides what happens when it is not), and that category labels in `when.classification` match the declared ones exactly. |
 | Rewrites seem "sticky" | Expected: after `overrides.caching.minTokens` the pick is pinned per conversation (cost rules: 300 s idle). Use a new conversation to retest. |
 | Auth failures at the router | Re-check `interface.authentication` kind and the identity expressions; defaults come from the kind. 401 "Caller identity required." means no identity resolved (see SKILL.md troubleshooting). |
-| Works locally, not deployed | Compare the deployed gateway's variables with `exchange.json` variables, and the gateway's Flex version. |
+| Works locally, not deployed | Compare the deployed gateway's variables with `exchange.json` variables, and the gateway's Flex version. Still unclear: redeploy with `DEBUG_EXECUTION=true` and read the trace (below). |
 
 **Local trace:** local runs turn the inbound model policy's per-request decision trace on by default (disable with `DEBUG_EXECUTION=false`). The easiest way to read it is the control center UI (`agent-network` skill § Control center). Raw logs: `docker compose -p local-run logs` or `project export-logs`.
 
@@ -55,4 +55,4 @@ DEBUG_EXECUTION=true agent-network project deploy ...        # redeploy with tra
 agent-network model-router view-logs ~/Downloads/gateway.log [--port 9100] [--no-open]
 ```
 
-`view-logs` opens the control center trace visualizer on that file. Turn the flag off again after debugging; traces add log volume.
+`view-logs` opens the control center trace visualizer on that file. Turn the flag off again after debugging (redeploy without it; also behind the approval gate); traces add log volume. Full steps: `agent-network` skill, `references/cli.md` § Debug a deployed model router.

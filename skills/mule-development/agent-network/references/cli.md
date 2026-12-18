@@ -97,3 +97,19 @@ agent-network project unpublish ...
 **Always confirm the target gateway and environment with the user before `publish` or `deploy`.**
 
 Verify afterwards: exit status, then a simple request through the deployed URL, and report the gateway, environment and URL.
+
+### Debug a deployed model router
+
+A deployed router does not write per-request decision traces unless asked. The plugin reads `DEBUG_EXECUTION` from the CLI's environment at deploy time (`model-router-instance-facet.ts`) and, only when it is exactly `true`, turns on the trace of the inbound model policy.
+
+1. **Get approval first.** This is a redeploy, so the same gate applies: confirm gateway and environment with the user.
+2. Redeploy with the flag, using the same arguments as the original deploy:
+   ```bash
+   DEBUG_EXECUTION=true agent-network project deploy --path <project> --gateway <name> [same flags as before]
+   ```
+3. Reproduce the problem with a request through the deployed router.
+4. Download the gateway log from Anypoint Platform (Runtime Manager / API Manager logs).
+5. Read it: `agent-network model-router view-logs <file> [--port 9100] [--no-open]` opens the control center trace visualizer on that file. Prompt text shows only when the CLI process was started with `CONTROL_CENTER_INCLUDE_PROMPT=true`.
+6. **Turn it off again**: redeploy without `DEBUG_EXECUTION` (approval gate again). Traces add log volume and can carry prompt-related data.
+
+The flag only affects model routers. Local runs are the opposite: the trace is on unless `DEBUG_EXECUTION=false`.

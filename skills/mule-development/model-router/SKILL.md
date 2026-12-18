@@ -60,7 +60,7 @@ Build and run-local per the `agent-network` skill. Router-specific build errors:
 
 ### 5. Connect a harness and debug
 
-`model-router configure` and trace debugging: `references/cli.md`. The local control center shows per-request traces; the `agent-network` skill says how to open it.
+`model-router configure` and trace debugging: `references/cli.md`. The local control center shows per-request traces; the `agent-network` skill says how to open it. For a **deployed** router, redeploy with `DEBUG_EXECUTION=true` (needs the deploy approval gate in `agent-network`), download the gateway log, then `model-router view-logs <file>`; turn the flag off afterwards (`agent-network` skill, `references/cli.md` § Debug a deployed model router).
 
 ### 6. Deploy
 

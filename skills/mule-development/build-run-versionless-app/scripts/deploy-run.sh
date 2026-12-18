@@ -12,16 +12,20 @@
 # Subcommands:
 #   start                         start mule-server in the background (control :9090, app :8081)
 #   stop                          stop a mule-server started by `start`
-#   deploy <jar>                  POST /apps {"path": <abs jar>} — registers one route per flow
-#   run <app>/<flow> [body]       POST http://:8081/<app>/<flow> with an optional JSON body
+#   deploy <jar>                  POST /apps {"name": <app>, "path": <abs jar>} — one route per http:listener
+#   run <app>/<path> [body]       POST http://:8081/<path> for app <app> (adds x-muleversionless-appname)
 #   list                          GET /apps
 #   undeploy <app>                DELETE /apps/<app>
 #
 # Env: MULE_CONTROL_PORT (9090), MULE_APP_PORT (8081) are honored by both this script and the server.
-#      MULE_CONNECTOR_DIR — where the runtime dlopens connector libraries from. If unset, this
-#      script points the server at the skill's bundled bin/<os>-<arch>/connectors/ so a versionless
-#      app that declares connectors (e.g. http) deploys offline. The runtime's own default is
-#      /opt/mule/connectors, which the skill does not populate — hence this override.
+#      MULE_CONNECTOR_DIR — the directory under which the runtime resolves a declared connector on
+#      demand as <dir>/<groupId>/<artifactId>/ (it reads that dir's connector-metadata.json and the
+#      one dylib in it; a dylib sitting flat in <dir> is ignored). If unset, this script points the
+#      server at the resolved tools cache's connectors/ dir so a versionless app that declares
+#      connectors (e.g. http) deploys offline. The runtime's own default is /opt/mule/connectors,
+#      which the skill does not populate — hence this override.
+#      MULE_MAX_PAYLOAD_BYTES — the server aborts at start if unset (the image supplies its default),
+#      so `start` defaults it to 1 MiB when the caller hasn't.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,11 +36,13 @@ SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # build.sh). This script therefore locates mule-server in the Nexus-tools cache, not a bundled bin/.
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
 SERVER="$(find "${TOOLS_CACHE}" -type f -name mule-server 2>/dev/null | head -1 || true)"
-# The runtime dlopens connectors from this dir at deploy time. Honor a caller-provided
-# MULE_CONNECTOR_DIR; otherwise use the connectors/ dir alongside the resolved server, if any.
+# The runtime resolves a declared connector at deploy time as <dir>/<groupId>/<artifactId>/, so
+# MULE_CONNECTOR_DIR must be the cache's top-level connectors/ dir that holds that GAV tree — it is
+# a sibling of bin/, NOT bin/connectors. Honor a caller-provided MULE_CONNECTOR_DIR; otherwise find
+# the resolved connectors/ dir in the tools cache.
 CONNECTOR_DIR="${MULE_CONNECTOR_DIR:-}"
-if [ -z "${CONNECTOR_DIR}" ] && [ -n "${SERVER}" ]; then
-  CONNECTOR_DIR="$(dirname "${SERVER}")/connectors"
+if [ -z "${CONNECTOR_DIR}" ]; then
+  CONNECTOR_DIR="$(find "${TOOLS_CACHE}" -type d -name connectors 2>/dev/null | head -1 || true)"
 fi
 CONTROL_PORT="${MULE_CONTROL_PORT:-9090}"
 APP_PORT="${MULE_APP_PORT:-8081}"
@@ -60,6 +66,7 @@ case "${cmd}" in
       exit 1
     fi
     MULE_CONTROL_PORT="${CONTROL_PORT}" MULE_APP_PORT="${APP_PORT}" MULE_CONNECTOR_DIR="${CONNECTOR_DIR}" \
+      MULE_MAX_PAYLOAD_BYTES="${MULE_MAX_PAYLOAD_BYTES:-1048576}" \
       "${SERVER}" >"${LOGFILE}" 2>&1 &
     echo $! > "${PIDFILE}"
     # Poll /health rather than sleep — the server binds in well under a second, but be robust.
@@ -83,14 +90,25 @@ case "${cmd}" in
     ;;
   deploy)
     jar="$(cd "$(dirname "${1:?usage: deploy <jar>}")" && pwd)/$(basename "${1}")"
+    # The control API requires a name (serde has no default); derive it from the jar. It names the
+    # app for GET/DELETE /apps/<name>, independent of routing (routes come from http:listener paths).
+    app="$(basename "${jar}")"; app="${app%.*}"
     curl -fsS -XPOST "${CONTROL}/apps" -H 'content-type: application/json' \
-      -d "{\"path\":\"${jar}\"}"
+      -d "{\"name\":\"${app}\",\"path\":\"${jar}\"}"
     echo
     ;;
   run)
-    route="${1:?usage: run <app>/<flow> [body]}"; body="${2:-{\}}"
-    curl -fsS -XPOST "http://127.0.0.1:${APP_PORT}/${route}" \
-      -H 'content-type: application/json' -d "${body}"
+    route="${1:?usage: run <app>/<path> [body]}"; body="${2:-{\}}"
+    # The app server (runtime/server/src/server/app.rs) picks the app from the
+    # x-muleversionless-appname header and the route from the listener PATH within
+    # that app — the path carries no app prefix. Split "<app>/<path>": the first
+    # segment names the app (the header), the rest is the listener path.
+    appname="${route%%/*}"
+    listener_path="${route#*/}"
+    curl -fsS -XPOST "http://127.0.0.1:${APP_PORT}/${listener_path}" \
+      -H 'content-type: application/json' \
+      -H "x-muleversionless-appname: ${appname}" \
+      -d "${body}"
     echo
     ;;
   list)
@@ -100,7 +118,7 @@ case "${cmd}" in
     curl -fsS -XDELETE "${CONTROL}/apps/${1:?usage: undeploy <app>}"; echo
     ;;
   *)
-    echo "usage: deploy-run.sh {start|stop|deploy <jar>|run <app>/<flow> [body]|list|undeploy <app>}" >&2
+    echo "usage: deploy-run.sh {start|stop|deploy <jar>|run <app>/<path> [body]|list|undeploy <app>}" >&2
     exit 1
     ;;
 esac

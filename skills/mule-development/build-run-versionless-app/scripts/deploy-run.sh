@@ -34,10 +34,10 @@ SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # a tracked follow-up) — see mule-versionless scripts/pipeline/sfci/package-runtime-tools-cross.sh.
 # So setup.sh -> resolve-runtime-tools.sh lands a per-host mule-server + connectors/<groupId>/<artifactId>/
 # in the cache on a Mac too; this script locates that mule-server in the cache, not a bundled bin/.
-# CAVEAT: the only PUBLISHED release (0.1.1) predates master's standalone-jar deploy — its server wants
-# the appDir-staged protocol, so the `deploy` subcommand below (which sends {name,path:<jar>} per master)
-# gets HTTP 400 against 0.1.1. `start`, connector resolution, and `run` work against 0.1.1 as-is; to
-# deploy/run end-to-end point RUNTIME_TOOLS_ZIP at a master-based build (or await the next release).
+# The published 0.1.1 server fully supports the standalone-jar deploy the `deploy` subcommand sends
+# ({name,path:<jar>}): start -> deploy -> run is green against it. One gotcha: the runtime opens the
+# artifact with openat(O_DIRECTORY|O_NOFOLLOW) on every path component and refuses symlinked ones, so
+# the jar path must be physical (e.g. /private/tmp, not /tmp, on macOS) — `deploy` resolves it with pwd -P.
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
 SERVER="$(find "${TOOLS_CACHE}" -type f -name mule-server 2>/dev/null | head -1 || true)"
 # The runtime resolves a declared connector at deploy time as <dir>/<groupId>/<artifactId>/, so
@@ -92,7 +92,10 @@ case "${cmd}" in
     fi
     ;;
   deploy)
-    jar="$(cd "$(dirname "${1:?usage: deploy <jar>}")" && pwd)/$(basename "${1}")"
+    # Resolve to a PHYSICAL absolute path (pwd -P): the runtime opens the artifact with
+    # openat(O_DIRECTORY|O_NOFOLLOW) per component and rejects symlinks, so a jar reached through a
+    # symlinked directory (e.g. /tmp -> private/tmp on macOS) would 400 with ENOTDIR.
+    jar="$(cd "$(dirname "${1:?usage: deploy <jar>}")" && pwd -P)/$(basename "${1}")"
     # The control API requires a name (serde has no default); derive it from the jar. It names the
     # app for GET/DELETE /apps/<name>, independent of routing (routes come from http:listener paths).
     app="$(basename "${jar}")"; app="${app%.*}"

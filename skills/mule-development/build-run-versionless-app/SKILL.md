@@ -50,7 +50,7 @@ artifact comes from the registry that publishes it, at setup/build time:
 | --- | --- |
 | `mule-maven-plugin` release | public MuleSoft Nexus (releases) |
 | switch **validator** jar (`versionless-validator`) | public MuleSoft Nexus (releases) |
-| connector **bundles** | Anypoint **Exchange** (the plugin's default `anypoint-exchange-v3` repository) |
+| connector **bundles** | Anypoint **Exchange** — by default the **qax** facade, newest **SNAPSHOT**, resolved by the `groupId:artifactId` in `project-manifest.json` (no version pinned), anonymously |
 | build tools (`descriptor-gen`, `mule-ast`) | public MuleSoft Nexus (releases) first; if no release is published, the internal Nexus snapshot (`versionless-runtime-tools`) |
 
 Vendoring the native tools or connector zips would ship stale, platform-locked blobs. The
@@ -123,7 +123,7 @@ The three phases correspond to the three scripts (`setup.sh`, `build.sh`,
 | --- | --- | --- |
 | `org.mule.tools.versionless:versionless-runtime-tools` (classifier per platform) | `descriptor-gen` + `mule-ast` (build tools); `mule-server` + runtime connector libs on the linux-amd64 classifier only | `setup.sh` → `resolve-runtime-tools.sh` |
 | `org.mule.tools.versionless:versionless-validator` (public Nexus, default 0.1.0) | switch-validator fat jar (bakes its own connector `dsl`/`xsd`) | the plugin's `validate-switch` goal, by GAV, at the `validate` phase |
-| `org.mule.versionless.connectors:mule-<name>-connector` (Anypoint Exchange, classifier `connector-versionless`) | per-connector bundle (`extension-model.json` + `release-manifest.json`) | the plugin's `process-sources`, by Maven coordinate |
+| `org.mule.versionless.connectors:mule-<name>-connector` (Anypoint Exchange — default qax facade, classifier `connector-versionless`; no version pinned, newest `LATEST_SNAPSHOT`) | per-connector bundle (`extension-model.json` + `release-manifest.json`) | the plugin's `process-sources`, by `groupId:artifactId` |
 
 ### Where the plugin comes from
 
@@ -155,8 +155,11 @@ mvn -version    # needs Maven 3.8+
 Access:
 
 - **Public Nexus** (plugin release, switch validator) needs no credentials.
-- **Anypoint Exchange** (connector bundles): put your Exchange `<server>` credentials
-  (id `anypoint-exchange-v3`) in your Maven `settings.xml` and pass it via `MAVEN_SETTINGS`.
+- **Anypoint Exchange** (connector bundles): the default **qax** facade
+  (`https://maven.qax.anypoint.mulesoft.com/api/v3/maven`) serves the versionless connector
+  bundle and its `maven-metadata.xml` **anonymously** — no credentials needed. Only if you
+  override `CONNECTOR_REPOSITORY_URL` with a *credentialed* repo do you need a `<server>` (id
+  matching `CONNECTOR_REPOSITORY_IDS`) in your Maven `settings.xml`, passed via `MAVEN_SETTINGS`.
 - **Internal Nexus** (`setup.sh`, build tools only, used only when public Nexus has no `versionless-runtime-tools` release): the **Salesforce VPN** plus
   `NEXUS_USERNAME` / `NEXUS_PASSWORD` exported (or a `~/.netrc` entry for
   `nexus-proxy.repo.local.sfdc.net`). These are **local credentials** — never
@@ -178,8 +181,13 @@ Env overrides (all optional):
 - `VERSIONLESS_VALIDATOR_VERSION` / `VERSIONLESS_VALIDATOR_REPO` — validator release
   (default 0.1.0) and repo (default public releases).
 - `CONNECTOR_REPOSITORY_URL` / `CONNECTOR_REPOSITORY_IDS` / `CONNECTOR_VERSION_STRATEGY` —
-  use another connector repository instead of Exchange (e.g. internal CI snapshots with
-  `LATEST_SNAPSHOT`; needs the Nexus credentials).
+  connector source. **Default:** the qax Exchange facade
+  (`https://maven.qax.anypoint.mulesoft.com/api/v3/maven`), id `versionless-connectors`,
+  `CONNECTOR_VERSION_STRATEGY=LATEST_SNAPSHOT` — each connector resolved by the
+  `groupId:artifactId` in `project-manifest.json` (no version pinned), newest snapshot,
+  anonymously. Override the URL for another facade (e.g. prod Exchange once connectors are
+  released) and the strategy (`LATEST_RELEASE` / `PINNED`) for a reproducible build; a
+  credentialed repo needs the matching `<server>` in `MAVEN_SETTINGS`.
 - `MAVEN_SETTINGS` — path to YOUR `settings.xml`, used verbatim by `build.sh`
   (Exchange credentials, or a Maven Central mirror setup).
 
@@ -277,7 +285,7 @@ Watch the Maven log for the markers — they confirm each stage fired, in order:
   versionless Mule runtime` and no jar is produced (see
   [Troubleshooting](#troubleshooting)).
 - `Fetching connector '…' org.mule.versionless.connectors:…` — each declared
-  connector resolved from Anypoint Exchange.
+  connector resolved from Anypoint Exchange (default qax facade, newest snapshot).
 - `'versionlessMode' enabled: … generating the AST via the mule-ast binary …`
 - `Generated artifact.ast at …/target/META-INF/mule-artifact/artifact.ast`
 - `Building zip: …-mule-application-versionless.jar`
@@ -377,8 +385,10 @@ state it plainly. For a build-only handover, report the green build and the jar.
 classic app; this skill does not build it. Use
 **skill switch-classic-mule-to-versionless** to convert it first.
 
-**`build.sh` fails with `401`/`Unauthorized` resolving a connector:** Exchange credentials are
-missing. Add a `<server>` with id `anypoint-exchange-v3` to your settings.xml and set `MAVEN_SETTINGS`.
+**`build.sh` fails with `401`/`Unauthorized` resolving a connector:** the default qax facade is
+anonymous, so a 401 means you overrode `CONNECTOR_REPOSITORY_URL` with a credentialed repo. Add a
+`<server>` whose id matches `CONNECTOR_REPOSITORY_IDS` to your settings.xml and set `MAVEN_SETTINGS`
+— or drop the override to fall back to the anonymous qax default.
 
 **`setup.sh` fails with `401`/`Unauthorized` resolving the build tools:**
 a Nexus-auth problem, not a skill defect. Confirm you are on the Salesforce VPN and
@@ -413,11 +423,12 @@ build stops before packaging, so no jar is produced.
 `groupId`/`artifactId` alongside the `name` (Rule 5).
 
 **Build fails fetching a connector (`… has no connector bundle`, `missing
-<model>`, or a verify/sha256 error):** the declared coordinate isn't published to
-the Nexus snapshots repo, or its `release-manifest.json` doesn't match the zip.
-Confirm the app declares a connector that is published (`mule-http-connector`,
-`mule-salesforce-connector`, `mule-twilio-connector`, …) and that
-`RUNTIME_TOOLS_VERSION` / the connector snapshots are the current build.
+<model>`, or a verify/sha256 error):** the declared `groupId:artifactId` isn't published to
+the connector repository (default the qax Exchange facade), or its `release-manifest.json`
+doesn't match the zip. Confirm the app declares a connector that is published
+(`mule-http-connector`, `mule-salesforce-connector`, `mule-twilio-connector`, …) and that the
+`CONNECTOR_REPOSITORY_URL` facade actually serves it; with the default `LATEST_SNAPSHOT` the
+plugin takes the newest snapshot the facade's `maven-metadata.xml` lists.
 
 **Build fails: `Cannot run program "…/descriptor-gen"` or `mule-ast`:** the
 pulled binary doesn't run on this OS/arch (classifier mismatch). See

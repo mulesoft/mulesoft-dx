@@ -1079,7 +1079,10 @@ const RUNTIME_VERSION_KIND = Object.freeze({
  *   pin is left untouched, with a warn unless it already equals targetRuntime.
  * - Each <execution>'s <configuration>: the same rules, because Maven gives it
  *   precedence over the plugin level when that execution runs (e.g. `mvn test`) —
- *   except a missing one stays missing, since the execution inherits the plugin level.
+ *   except a missing one stays missing, since the execution inherits the plugin level,
+ *   and an unrecognized shape (e.g. with attributes) is a warn, since it still overrides.
+ *   A pluginManagement execution is skipped when a <plugins> block declares the same
+ *   execution id with its own <runtimeVersion>, because Maven uses that one instead.
  * No-op if the plugin is absent.
  *
  * @param {string} pomPath
@@ -1103,9 +1106,25 @@ export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
     return;
   }
 
+  // A pluginManagement execution is ignored when a <plugins> block overrides it with its own <runtimeVersion>.
+  const managedRanges = _pluginManagementRanges(text);
+  const isManaged = (block) => managedRanges.some(([start, end]) => block.start >= start && block.end <= end);
+  const overriddenExecutionIds = new Set(
+    munitBlocks
+      .filter((block) => !isManaged(block))
+      .flatMap((block) => _findExecutions(block.inner))
+      .filter((execution) => _classifyRuntimeVersion(execution.blankedBody).kind !== RUNTIME_VERSION_KIND.ABSENT)
+      .map((execution) => execution.id)
+  );
+
   // Classify every block first. The log follows document order, block by block; the property bumps come last.
   const blockPlans = munitBlocks.map((block, index) =>
-    _planMunitBlock(block, munitBlocks.length > 1 ? `block ${index + 1} of ${munitBlocks.length}` : '', targetRuntime)
+    _planMunitBlock(
+      block,
+      munitBlocks.length > 1 ? `block ${index + 1} of ${munitBlocks.length}` : '',
+      targetRuntime,
+      isManaged(block) ? overriddenExecutionIds : new Set()
+    )
   );
   const entries = blockPlans.flatMap((plan) => plan.entries);
   const propertiesToBump = new Set(blockPlans.flatMap((plan) => plan.propertiesToBump));
@@ -1135,8 +1154,17 @@ function _isMunitPlugin(pluginBlock) {
   return _pluckChild(pluginBlock.inner, 'artifactId') === 'munit-maven-plugin';
 }
 
+// [start, end) of each uncommented <pluginManagement> section.
+function _pluginManagementRanges(text) {
+  const comments = _commentRanges(text);
+  return [...text.matchAll(/<pluginManagement>[\s\S]*?<\/pluginManagement>/g)]
+    .filter((m) => !_inComment(m.index, comments))
+    .map((m) => [m.index, m.index + m[0].length]);
+}
+
 // What to log, which properties to bump and what to edit for one MUnit block: its plugin level, then each execution.
-function _planMunitBlock(block, blockLabel, targetRuntime) {
+// Executions in skipExecutionIds are overridden elsewhere, so they are not checked.
+function _planMunitBlock(block, blockLabel, targetRuntime, skipExecutionIds) {
   const blockPlan = { block, entries: [], propertiesToBump: [], insertAtPluginLevel: false, fillExecutions: false };
   const addScope = (scopeXml, executionId) => {
     const label = _scopeLabel(blockLabel, executionId);
@@ -1148,20 +1176,23 @@ function _planMunitBlock(block, blockLabel, targetRuntime) {
 
   blockPlan.insertAtPluginLevel = addScope(_pluginLevelView(block.inner));
   for (const execution of _findExecutions(block.inner)) {
+    if (skipExecutionIds.has(execution.id)) continue;
     if (addScope(execution.blankedBody, execution.id)) blockPlan.fillExecutions = true;
   }
   return blockPlan;
 }
 
-// " [block 2 of 3, execution "test"]", or "" for the plugin level of a POM's only block.
+// Log-message suffix naming where the <runtimeVersion> is, e.g. ' [block 2 of 3, execution "test"]'; '' for the plugin level of a single block.
 function _scopeLabel(blockLabel, executionId) {
   const parts = [blockLabel, executionId !== undefined && `execution "${executionId}"`].filter(Boolean);
   return parts.length > 0 ? ` [${parts.join(', ')}]` : '';
 }
 
-// One scope's <runtimeVersion> (the plugin level or one execution): the log entry, a property to bump, and whether it needs an edit.
+// Decides what to do with one <runtimeVersion> (plugin level or an execution): log it, bump its property, or fill/insert it.
 function _planScope(declared, label, isExecution, targetRuntime) {
   const leftUntouched = (status, why, advice = '') => ({ status, reason: `${why} — left untouched${advice}${label}` });
+  const overrides = isExecution ? ', which overrides the plugin-level value during mvn test' : '';
+  const advice = `; update or remove it to test on ${targetRuntime ?? 'the upgraded runtime'}`;
   const runtimeVersionSet = (how) => ({ status: 'applied', changes: [`munit-maven-plugin <runtimeVersion>=${RUNTIME_VERSION_REF} (${how})${label}`] });
 
   switch (declared.kind) {
@@ -1170,11 +1201,11 @@ function _planScope(declared, label, isExecution, targetRuntime) {
       return { entry: leftUntouched('warn', `runtimeVersion references \${${declared.propertyName}} but no target runtime was supplied`) };
     case RUNTIME_VERSION_KIND.LITERAL_PIN: {
       if (declared.value === targetRuntime) return { entry: leftUntouched('no-op', `runtimeVersion is already pinned to ${targetRuntime}`) };
-      const overrides = isExecution ? ', which overrides the plugin-level value during mvn test' : '';
-      const advice = `; update or remove it to test on ${targetRuntime ?? 'the upgraded runtime'}`;
       return { entry: leftUntouched('warn', `runtimeVersion is pinned to ${declared.value}${overrides}`, advice) };
     }
     case RUNTIME_VERSION_KIND.UNRECOGNIZED:
+      // At the execution level it still overrides the plugin level during mvn test, so it needs the user's attention.
+      if (isExecution) return { entry: leftUntouched('warn', `runtimeVersion has an unrecognized shape${overrides}`, advice) };
       return { entry: leftUntouched('no-op', 'runtimeVersion has an unrecognized shape') };
     case RUNTIME_VERSION_KIND.EMPTY:
       return { entry: runtimeVersionSet('filled'), needsEdit: true };

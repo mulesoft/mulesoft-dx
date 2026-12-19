@@ -84,7 +84,8 @@ editMunitVersion(path.join(projectDir, 'pom.xml'), targetMunit, log);
 // pin already exists as a ${prop} reference (e.g. ${munit.runtime}), that property
 // is bumped to the target runtime; a literal pin is left untouched and reported as
 // a warn unless it already equals the target. Each <execution>'s <configuration> is
-// checked the same way, since it overrides the plugin-level value when it runs.
+// checked too (except that nothing is inserted, since an execution inherits the plugin
+// level), because it overrides the plugin-level value when it runs.
 editMunitRuntimeVersion(path.join(projectDir, 'pom.xml'), targetMule, log);
 editMuleArtifact(path.join(projectDir, 'mule-artifact.json'), targetMule, targetJava, log);
 

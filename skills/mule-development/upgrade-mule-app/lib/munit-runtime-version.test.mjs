@@ -330,6 +330,29 @@ test('a pluginManagement execution pin overridden by a <plugins> execution with 
   assert.deepEqual(warnings(log), []);
 });
 
+test('an override in a non-default profile does not hide a pluginManagement pin that a plain mvn test still uses', () => {
+  const managed = PLUGIN(EXECUTIONS(EXECUTION(PIN('4.9.0'))));
+  const inherits = PLUGIN(EXECUTIONS(EXECUTION('<skipMunitTests>false</skipMunitTests>')));
+  const ciOverride = PLUGIN(CONFIG(RV) + EXECUTIONS(EXECUTION(RV)));
+  const { log } = run(POM(
+    `<build><pluginManagement><plugins>${managed}</plugins></pluginManagement><plugins>${inherits}</plugins></build>` +
+      `<profiles><profile><id>ci</id><build><plugins>${ciOverride}</plugins></build></profile></profiles>`
+  ));
+  assert.equal(warnings(log).length, 1);
+  assert.match(warnings(log)[0].reason, /pinned to 4\.9\.0.*\[block 1 of 3, execution "test"\]$/);
+});
+
+test('an override in an activeByDefault profile does hide the pluginManagement pin', () => {
+  const managed = PLUGIN(EXECUTIONS(EXECUTION(PIN('4.9.0'))));
+  const override = PLUGIN(CONFIG(RV) + EXECUTIONS(EXECUTION(RV)));
+  const { log } = run(POM(
+    `<build><pluginManagement><plugins>${managed}</plugins></pluginManagement></build>` +
+      `<profiles><profile><id>ci</id><activation><activeByDefault>true</activeByDefault></activation>` +
+      `<build><plugins>${override}</plugins></build></profile></profiles>`
+  ));
+  assert.deepEqual(warnings(log), []);
+});
+
 test('a pluginManagement execution pin is still warned about when the <plugins> execution has no runtimeVersion of its own', () => {
   const managed = PLUGIN(EXECUTIONS(EXECUTION(PIN('4.9.0'))));
   const used = PLUGIN(CONFIG(RV) + EXECUTIONS(EXECUTION('<skipMunitTests>false</skipMunitTests>')));

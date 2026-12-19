@@ -271,7 +271,7 @@ test('an execution-level ${prop} is bumped even when the plugin level is a liter
   assert.equal(warnings(log).length, 1, 'the plugin-level pin is still warned about');
 });
 
-test('an execution-level pin with nothing at the plugin level: plugin level gets the reference, the pin is warned about', () => {
+test('only an execution-level pin: a plugin-level ${app.runtime} is inserted too (new vs master), and the pin is warned about', () => {
   const executions = EXECUTIONS(EXECUTION(PIN('4.9.0')));
   const { out, log } = runPlugin(executions);
   assert.ok(out.includes(executions));
@@ -301,7 +301,8 @@ test('a commented-out execution-level pin is ignored', () => {
 
 test('execution labels use Maven\'s "default" id and the block number', () => {
   const block = PLUGIN(EXECUTIONS(EXECUTION(PIN('4.9.0'), null)));
-  const { log } = run(POM(`<build><pluginManagement><plugins>${block}</plugins></pluginManagement><plugins>${block}</plugins></build>`));
+  const profile = (id) => `<profile><id>${id}</id><build><plugins>${block}</plugins></build></profile>`;
+  const { log } = run(POM(`<profiles>${profile('a')}${profile('b')}</profiles>`));
   assert.deepEqual(
     warnings(log).map((e) => e.reason.match(/\[.*\]$/)[0]),
     ['[block 1 of 2, execution "default"]', '[block 2 of 2, execution "default"]']
@@ -314,9 +315,27 @@ test('an execution without its own <id> is labeled "default", even with an <id> 
   assert.match(warnings(log)[0].reason, /\[execution "default"\]$/);
 });
 
-test('an execution-level pin with attributes is reported, not treated as absent', () => {
+test('an execution-level pin with attributes is warned about, since it still overrides the plugin level', () => {
   const { log } = runPlugin(CONFIG(RV) + EXECUTIONS(EXECUTION('<runtimeVersion combine.self="override">4.9.0</runtimeVersion>')));
-  assert.ok(log.some((e) => e.reason === 'runtimeVersion has an unrecognized shape — left untouched [execution "test"]'));
+  assert.deepEqual(warnings(log).map((e) => e.reason), [
+    'runtimeVersion has an unrecognized shape, which overrides the plugin-level value during mvn test — left untouched; ' +
+      'update or remove it to test on 4.9.22 [execution "test"]',
+  ]);
+});
+
+test('a pluginManagement execution pin overridden by a <plugins> execution with its own runtimeVersion is not warned about', () => {
+  const managed = PLUGIN(EXECUTIONS(EXECUTION(PIN('4.9.0'))));
+  const used = PLUGIN(CONFIG(RV) + EXECUTIONS(EXECUTION(RV)));
+  const { log } = run(POM(`<build><pluginManagement><plugins>${managed}</plugins></pluginManagement><plugins>${used}</plugins></build>`));
+  assert.deepEqual(warnings(log), []);
+});
+
+test('a pluginManagement execution pin is still warned about when the <plugins> execution has no runtimeVersion of its own', () => {
+  const managed = PLUGIN(EXECUTIONS(EXECUTION(PIN('4.9.0'))));
+  const used = PLUGIN(CONFIG(RV) + EXECUTIONS(EXECUTION('<skipMunitTests>false</skipMunitTests>')));
+  const { log } = run(POM(`<build><pluginManagement><plugins>${managed}</plugins></pluginManagement><plugins>${used}</plugins></build>`));
+  assert.equal(warnings(log).length, 1);
+  assert.match(warnings(log)[0].reason, /\[block 1 of 2, execution "test"\]$/);
 });
 
 test('rerunning after execution-level edits applies nothing', () => {

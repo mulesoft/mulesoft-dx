@@ -1081,8 +1081,9 @@ const RUNTIME_VERSION_KIND = Object.freeze({
  *   precedence over the plugin level when that execution runs (e.g. `mvn test`) —
  *   except a missing one stays missing, since the execution inherits the plugin level,
  *   and an unrecognized shape (e.g. with attributes) is a warn, since it still overrides.
- *   A pluginManagement execution is skipped when a <plugins> block declares the same
- *   execution id with its own <runtimeVersion>, because Maven uses that one instead.
+ *   A pluginManagement execution is skipped when a <plugins> block outside <profiles>
+ *   (or in an activeByDefault profile) declares the same execution id with its own
+ *   <runtimeVersion>, because Maven uses that one instead.
  * No-op if the plugin is absent.
  *
  * @param {string} pomPath
@@ -1106,12 +1107,15 @@ export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
     return;
   }
 
-  // A pluginManagement execution is ignored when a <plugins> block overrides it with its own <runtimeVersion>.
-  const managedRanges = _pluginManagementRanges(text);
-  const isManaged = (block) => managedRanges.some(([start, end]) => block.start >= start && block.end <= end);
+  // A pluginManagement execution is skipped when a <plugins> block that always applies (outside <profiles>, or in an
+  // activeByDefault profile) overrides it with its own <runtimeVersion>. A non-default profile doesn't count: a plain
+  // `mvn test` doesn't activate it, so the managed pin still applies.
+  const managedRanges = _sectionRanges(text, 'pluginManagement');
+  const optionalProfileRanges = _sectionRanges(text, 'profile').filter(([start, end]) => !_isActiveByDefault(text.slice(start, end)));
+  const isWithin = (ranges, block) => ranges.some(([start, end]) => block.start >= start && block.end <= end);
   const overriddenExecutionIds = new Set(
     munitBlocks
-      .filter((block) => !isManaged(block))
+      .filter((block) => !isWithin(managedRanges, block) && !isWithin(optionalProfileRanges, block))
       .flatMap((block) => _findExecutions(block.inner))
       .filter((execution) => _classifyRuntimeVersion(execution.blankedBody).kind !== RUNTIME_VERSION_KIND.ABSENT)
       .map((execution) => execution.id)
@@ -1119,12 +1123,11 @@ export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
 
   // Classify every block first. The log follows document order, block by block; the property bumps come last.
   const blockPlans = munitBlocks.map((block, index) =>
-    _planMunitBlock(
-      block,
-      munitBlocks.length > 1 ? `block ${index + 1} of ${munitBlocks.length}` : '',
+    _planMunitBlock(block, {
+      blockLabel: munitBlocks.length > 1 ? `block ${index + 1} of ${munitBlocks.length}` : '',
       targetRuntime,
-      isManaged(block) ? overriddenExecutionIds : new Set()
-    )
+      skipExecutionIds: isWithin(managedRanges, block) ? overriddenExecutionIds : undefined,
+    })
   );
   const entries = blockPlans.flatMap((plan) => plan.entries);
   const propertiesToBump = new Set(blockPlans.flatMap((plan) => plan.propertiesToBump));
@@ -1154,17 +1157,19 @@ function _isMunitPlugin(pluginBlock) {
   return _pluckChild(pluginBlock.inner, 'artifactId') === 'munit-maven-plugin';
 }
 
-// [start, end) of each uncommented <pluginManagement> section.
-function _pluginManagementRanges(text) {
-  const comments = _commentRanges(text);
-  return [...text.matchAll(/<pluginManagement>[\s\S]*?<\/pluginManagement>/g)]
-    .filter((m) => !_inComment(m.index, comments))
-    .map((m) => [m.index, m.index + m[0].length]);
+// [start, end) of each <tag>…</tag> section, ignoring comments.
+function _sectionRanges(text, tag) {
+  const blanked = _blankOutComments(text);
+  return [...blanked.matchAll(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`, 'g'))].map((m) => [m.index, m.index + m[0].length]);
+}
+
+function _isActiveByDefault(profileXml) {
+  return /<activeByDefault>\s*true\s*<\/activeByDefault>/.test(_blankOutComments(profileXml));
 }
 
 // What to log, which properties to bump and what to edit for one MUnit block: its plugin level, then each execution.
 // Executions in skipExecutionIds are overridden elsewhere, so they are not checked.
-function _planMunitBlock(block, blockLabel, targetRuntime, skipExecutionIds) {
+function _planMunitBlock(block, { blockLabel, targetRuntime, skipExecutionIds = new Set() }) {
   const blockPlan = { block, entries: [], propertiesToBump: [], insertAtPluginLevel: false, fillExecutions: false };
   const addScope = (scopeXml, executionId) => {
     const label = _scopeLabel(blockLabel, executionId);

@@ -1076,14 +1076,16 @@ const RUNTIME_VERSION_KIND = Object.freeze({
  * <runtimeVersion> can be declared:
  * - Plugin level: a ${prop} reference has its property bumped to targetRuntime; an
  *   empty element is filled and a missing one inserted as ${app.runtime}; a literal
- *   pin is left untouched, with a warn unless it already equals targetRuntime.
+ *   pin, or one with an unrecognized shape (e.g. with attributes), is left untouched,
+ *   with a warn unless it already equals targetRuntime.
  * - Each <execution>'s <configuration>: the same rules, because Maven gives it
  *   precedence over the plugin level when that execution runs (e.g. `mvn test`) —
- *   except a missing one stays missing, since the execution inherits the plugin level,
- *   and an unrecognized shape (e.g. with attributes) is a warn, since it still overrides.
- *   A pluginManagement execution is skipped when a <plugins> block outside <profiles>
- *   (or in an activeByDefault profile) declares the same execution id with its own
- *   <runtimeVersion>, because Maven uses that one instead.
+ *   except a missing one stays missing, since the execution inherits the plugin level.
+ * - A pluginManagement block is overridden by a <plugins> block outside <profiles>
+ *   (or in an activeByDefault profile), because Maven uses that one instead: its
+ *   execution is skipped when such a block declares the same execution id with its
+ *   own <runtimeVersion>, and a stale plugin-level pin is a no-op, not a warn, when
+ *   such a block exists (it always ends with a plugin-level <runtimeVersion>).
  * No-op if the plugin is absent.
  *
  * @param {string} pomPath
@@ -1107,15 +1109,19 @@ export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
     return;
   }
 
-  // A pluginManagement execution is skipped when a <plugins> block that always applies (outside <profiles>, or in an
-  // activeByDefault profile) overrides it with its own <runtimeVersion>. A non-default profile doesn't count: a plain
-  // `mvn test` doesn't activate it, so the managed pin still applies.
+  // A pluginManagement block's pins are overridden by a <plugins> block that always applies (outside <profiles>, or in
+  // an activeByDefault profile). A non-default profile doesn't count: a plain `mvn test` doesn't activate it, so the
+  // managed pin still applies.
+  // - Its executions: overridden when such a block declares the same execution id with its own <runtimeVersion>.
+  // - Its plugin level: overridden whenever such a block exists, because every non-managed block ends this run with a
+  //   plugin-level <runtimeVersion> of its own (kept, filled or inserted).
   const managedRanges = _sectionRanges(text, 'pluginManagement');
   const optionalProfileRanges = _sectionRanges(text, 'profile').filter(([start, end]) => !_isActiveByDefault(text.slice(start, end)));
   const isWithin = (ranges, block) => ranges.some(([start, end]) => block.start >= start && block.end <= end);
+  const isManaged = (block) => isWithin(managedRanges, block);
+  const alwaysApplyingBlocks = munitBlocks.filter((block) => !isManaged(block) && !isWithin(optionalProfileRanges, block));
   const overriddenExecutionIds = new Set(
-    munitBlocks
-      .filter((block) => !isWithin(managedRanges, block) && !isWithin(optionalProfileRanges, block))
+    alwaysApplyingBlocks
       .flatMap((block) => _findExecutions(block.inner))
       .filter((execution) => _classifyRuntimeVersion(execution.blankedBody).kind !== RUNTIME_VERSION_KIND.ABSENT)
       .map((execution) => execution.id)
@@ -1126,7 +1132,8 @@ export function editMunitRuntimeVersion(pomPath, targetRuntime, log) {
     _planMunitBlock(block, {
       blockLabel: munitBlocks.length > 1 ? `block ${index + 1} of ${munitBlocks.length}` : '',
       targetRuntime,
-      skipExecutionIds: isWithin(managedRanges, block) ? overriddenExecutionIds : undefined,
+      skipExecutionIds: isManaged(block) ? overriddenExecutionIds : undefined,
+      pluginLevelOverridden: isManaged(block) && alwaysApplyingBlocks.length > 0,
     })
   );
   const entries = blockPlans.flatMap((plan) => plan.entries);
@@ -1168,21 +1175,23 @@ function _isActiveByDefault(profileXml) {
 }
 
 // What to log, which properties to bump and what to edit for one MUnit block: its plugin level, then each execution.
-// Executions in skipExecutionIds are overridden elsewhere, so they are not checked.
-function _planMunitBlock(block, { blockLabel, targetRuntime, skipExecutionIds = new Set() }) {
+// Executions in skipExecutionIds are overridden elsewhere, so they are not checked. When pluginLevelOverridden, a
+// stale plugin-level pin is logged as a no-op instead of a warn, since a <plugins> block's value replaces it.
+function _planMunitBlock(block, { blockLabel, targetRuntime, skipExecutionIds = new Set(), pluginLevelOverridden = false }) {
   const blockPlan = { block, entries: [], propertiesToBump: [], insertAtPluginLevel: false, fillExecutions: false };
-  const addScope = (scopeXml, executionId) => {
+  const addScope = (scopeXml, { executionId, overridden = false } = {}) => {
     const label = _scopeLabel(blockLabel, executionId);
-    const { entry, propertyToBump, needsEdit } = _planScope(_classifyRuntimeVersion(scopeXml), label, executionId !== undefined, targetRuntime);
+    const isExecution = executionId !== undefined;
+    const { entry, propertyToBump, needsEdit } = _planScope(_classifyRuntimeVersion(scopeXml), { label, isExecution, overridden, targetRuntime });
     if (entry) blockPlan.entries.push(entry);
     if (propertyToBump) blockPlan.propertiesToBump.push(propertyToBump);
     return needsEdit;
   };
 
-  blockPlan.insertAtPluginLevel = addScope(_pluginLevelView(block.inner));
+  blockPlan.insertAtPluginLevel = addScope(_pluginLevelView(block.inner), { overridden: pluginLevelOverridden });
   for (const execution of _findExecutions(block.inner)) {
     if (skipExecutionIds.has(execution.id)) continue;
-    if (addScope(execution.blankedBody, execution.id)) blockPlan.fillExecutions = true;
+    if (addScope(execution.blankedBody, { executionId: execution.id })) blockPlan.fillExecutions = true;
   }
   return blockPlan;
 }
@@ -1194,11 +1203,16 @@ function _scopeLabel(blockLabel, executionId) {
 }
 
 // Decides what to do with one <runtimeVersion> (plugin level or an execution): log it, bump its property, or fill/insert it.
-function _planScope(declared, label, isExecution, targetRuntime) {
+// A stale pin is a warn, unless `overridden` (a <plugins> block replaces it), in which case it has no effect and is a no-op.
+function _planScope(declared, { label, isExecution, overridden, targetRuntime }) {
   const leftUntouched = (status, why, advice = '') => ({ status, reason: `${why} — left untouched${advice}${label}` });
   const overrides = isExecution ? ', which overrides the plugin-level value during mvn test' : '';
   const advice = `; update or remove it to test on ${targetRuntime ?? 'the upgraded runtime'}`;
   const runtimeVersionSet = (how) => ({ status: 'applied', changes: [`munit-maven-plugin <runtimeVersion>=${RUNTIME_VERSION_REF} (${how})${label}`] });
+  const stalePin = (what) =>
+    overridden
+      ? leftUntouched('no-op', `${what}, but a <plugins> block overrides it`)
+      : leftUntouched('warn', `${what}${overrides}`, advice);
 
   switch (declared.kind) {
     case RUNTIME_VERSION_KIND.PROPERTY_REFERENCE:
@@ -1206,12 +1220,11 @@ function _planScope(declared, label, isExecution, targetRuntime) {
       return { entry: leftUntouched('warn', `runtimeVersion references \${${declared.propertyName}} but no target runtime was supplied`) };
     case RUNTIME_VERSION_KIND.LITERAL_PIN: {
       if (declared.value === targetRuntime) return { entry: leftUntouched('no-op', `runtimeVersion is already pinned to ${targetRuntime}`) };
-      return { entry: leftUntouched('warn', `runtimeVersion is pinned to ${declared.value}${overrides}`, advice) };
+      return { entry: stalePin(`runtimeVersion is pinned to ${declared.value}`) };
     }
     case RUNTIME_VERSION_KIND.UNRECOGNIZED:
-      // At the execution level it still overrides the plugin level during mvn test, so it needs the user's attention.
-      if (isExecution) return { entry: leftUntouched('warn', `runtimeVersion has an unrecognized shape${overrides}`, advice) };
-      return { entry: leftUntouched('no-op', 'runtimeVersion has an unrecognized shape') };
+      // Its value can't be read, so it may be a stale pin: same treatment as a literal pin at both levels.
+      return { entry: stalePin('runtimeVersion has an unrecognized shape') };
     case RUNTIME_VERSION_KIND.EMPTY:
       return { entry: runtimeVersionSet('filled'), needsEdit: true };
     case RUNTIME_VERSION_KIND.ABSENT:

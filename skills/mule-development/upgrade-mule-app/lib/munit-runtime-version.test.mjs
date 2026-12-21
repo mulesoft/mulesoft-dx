@@ -94,11 +94,13 @@ test('a plugin-level pin that already matches the target is a no-op, not a warni
   assert.ok(log.some((e) => e.reason === 'runtimeVersion is already pinned to 4.9.22 — left untouched'));
 });
 
-test('a runtimeVersion with attributes counts as present: nothing inserted next to it', () => {
+test('a runtimeVersion with attributes counts as present: nothing inserted next to it, and it is warned about', () => {
   const pom = POM(`<build><plugins>${PLUGIN(CONFIG('<runtimeVersion combine.self="override">4.9.0</runtimeVersion>'))}</plugins></build>`);
   const { out, log } = run(pom);
   assert.equal(out, pom);
-  assert.ok(log.some((e) => e.reason === 'runtimeVersion has an unrecognized shape — left untouched'));
+  assert.deepEqual(warnings(log).map((e) => e.reason), [
+    'runtimeVersion has an unrecognized shape — left untouched; update or remove it to test on 4.9.22',
+  ]);
 });
 
 test('mixed blocks: literal pin is kept, the other block still gets the reference', () => {
@@ -390,4 +392,80 @@ test('multi-line plugin with executions and no <version>: new <configuration> is
   ].join('\n');
   const { out } = run(pom);
   assert.ok(out.includes('      </executions>\n      <configuration>\n        <runtimeVersion>${app.runtime}</runtimeVersion>\n      </configuration>\n    </plugin>'), out);
+});
+
+// A pluginManagement block's plugin level is replaced by any always-applying <plugins> block, since that block
+// always ends the run with a plugin-level <runtimeVersion> of its own (kept, filled or inserted).
+const MANAGED_AND_USED = (managedInner, usedInner, profiles = '') =>
+  POM(
+    `<build><pluginManagement><plugins>${PLUGIN(managedInner)}</plugins></pluginManagement>` +
+      `<plugins>${PLUGIN(usedInner)}</plugins></build>${profiles}`
+  );
+
+for (const [usedForm, usedInner] of [
+  ['references ${app.runtime}', CONFIG(RV)],
+  ['has no runtimeVersion (so one is inserted)', ''],
+]) {
+  test(`a pluginManagement plugin-level pin is a no-op, not a warn, when the <plugins> block ${usedForm}`, () => {
+    const { out, log } = run(MANAGED_AND_USED(CONFIG(PIN('4.9.0')), usedInner));
+    assert.deepEqual(warnings(log), []);
+    assert.ok(log.some((e) => e.reason === 'runtimeVersion is pinned to 4.9.0, but a <plugins> block overrides it — left untouched [block 1 of 2]'));
+    assert.ok(out.includes(PIN('4.9.0')), 'the managed pin is left in place');
+    assert.equal(countRv(out), 1, 'the <plugins> block has the reference');
+  });
+}
+
+test('a pluginManagement plugin-level pin with an unrecognized shape is a no-op when a <plugins> block overrides it', () => {
+  const { log } = run(MANAGED_AND_USED(CONFIG('<runtimeVersion combine.self="override">4.9.0</runtimeVersion>'), CONFIG(RV)));
+  assert.deepEqual(warnings(log), []);
+});
+
+test('a pluginManagement plugin-level pin is still warned about when only a non-default profile uses the plugin', () => {
+  const profile = `<profiles><profile><id>ci</id><build><plugins>${PLUGIN(CONFIG(RV))}</plugins></build></profile></profiles>`;
+  const pom = POM(`<build><pluginManagement><plugins>${PLUGIN(CONFIG(PIN('4.9.0')))}</plugins></pluginManagement></build>${profile}`);
+  const { log } = run(pom);
+  assert.deepEqual(warnings(log).map((e) => e.reason.match(/\[.*\]$/)[0]), ['[block 1 of 2]']);
+});
+
+test('a <plugins> block\'s own stale plugin-level pin is still warned about when it overrides a managed one', () => {
+  const { log } = run(MANAGED_AND_USED(CONFIG(PIN('4.9.0')), CONFIG(PIN('4.9.10'))));
+  assert.deepEqual(warnings(log).map((e) => e.reason), [
+    'runtimeVersion is pinned to 4.9.10 — left untouched; update or remove it to test on 4.9.22 [block 2 of 2]',
+  ]);
+});
+
+test('a pin in a profile\'s own pluginManagement is warned about', () => {
+  const profile =
+    `<profiles><profile><id>ci</id><build><pluginManagement><plugins>${PLUGIN(EXECUTIONS(EXECUTION(PIN('4.9.0'))))}</plugins>` +
+    `</pluginManagement></build></profile></profiles>`;
+  const { log } = run(POM(`<build><plugins>${PLUGIN(CONFIG(RV))}</plugins></build>${profile}`));
+  assert.deepEqual(warnings(log).map((e) => e.reason.match(/\[.*\]$/)[0]), ['[block 2 of 2, execution "test"]']);
+});
+
+test('an execution-level ${prop} without a target runtime warns and changes nothing', () => {
+  const pom = POM(`<build><plugins>${PLUGIN(CONFIG(RV) + EXECUTIONS(EXECUTION(MUNIT_RUNTIME_REF)))}</plugins></build>`, MUNIT_RUNTIME_PROPS);
+  const { out, log } = run(pom, null);
+  assert.equal(out, pom);
+  assert.deepEqual(warnings(log).map((e) => e.reason), [
+    'runtimeVersion references ${app.runtime} but no target runtime was supplied — left untouched',
+    'runtimeVersion references ${munit.runtime} but no target runtime was supplied — left untouched [execution "test"]',
+  ]);
+});
+
+test('CRLF: an empty execution-level runtimeVersion is filled in place and line endings stay CRLF', () => {
+  const executions = [
+    '      <executions>',
+    '        <execution>',
+    '          <id>test</id>',
+    '          <configuration>',
+    '            <runtimeVersion/>',
+    '          </configuration>',
+    '        </execution>',
+    '      </executions>',
+  ].join('\r\n');
+  const { out, log } = run(MULTILINE_POM(executions, '\r\n'));
+  assert.doesNotMatch(out, /[^\r]\n/);
+  assert.ok(out.includes('\r\n            <runtimeVersion>${app.runtime}</runtimeVersion>\r\n          </configuration>'), out);
+  assert.equal(filled(log).length, 1);
+  assert.equal(countRv(out), 2, 'the execution is filled and the plugin level gets the reference');
 });

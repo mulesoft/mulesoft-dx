@@ -52,7 +52,9 @@ const pomPath = path.join(projectDir, 'pom.xml');
 const log = [];
 function finish() {
   stdout.write(JSON.stringify({ version: version || null, edits: log }, null, 2) + '\n');
-  exit(log.some((e) => e.status === 'error' || e.status === 'warn') ? 1 : 0);
+  // Only an `error` fails the swap; a `warn` is reported in the JSON but must not
+  // send Step 3c to the packaging-only fallback (which drops the baseline tests).
+  exit(log.some((e) => e.status === 'error') ? 1 : 0);
 }
 function refuse(reason, file = pomPath) {
   log.push({ file, status: 'error', reason });

@@ -321,3 +321,136 @@ test('an unresolvable ${property} version reports the same present-but-unresolva
   assert.equal(out.munitPresent, true);
   assert.equal(out.munitVersion, null);
 }));
+
+// --- Profiles: real apps declare munit-maven-plugin in deployment profiles. Whether a
+// profile is active cannot be told from the pom, so a profile site counts as effective.
+const profile = (id, body) => `<profiles><profile><id>${id}</id>${body}</profile></profiles>`;
+
+test('a munit-maven-plugin declared only in a profile is detected and swappable', () => withDir((dir) => {
+  writeFileSync(join(dir, 'pom.xml'), POM(profile('DeploymentToExchange', build(plugin('2.3.9')))));
+  const { out } = detect(dir);
+  assert.equal(out.munitPresent, true);
+  assert.equal(out.munitVersion, '2.3.9');
+  assert.equal(out.needsMunitBump, true);
+  assert.equal(out.swappable, true);
+  assert.equal(out.sites.length, 1);
+  assert.equal(out.sites[0].section, 'profiles/DeploymentToExchange/build/plugins');
+  assert.equal(out.sites[0].profile, 'DeploymentToExchange');
+  assert.equal(out.sites[0].effective, true);
+}));
+
+test('a 2.x literal in a profile wins over a 3.x project-level pluginManagement version (lowest major reported)', () => withDir((dir) => {
+  writeFileSync(join(dir, 'pom.xml'), POM(
+    props({ 'munit.version': '3.0.0' }) + managed(plugin('${munit.version}')) + profile('p', build(plugin('2.3.9'))),
+  ));
+  const { out } = detect(dir);
+  assert.equal(out.munitVersion, '2.3.9');
+  assert.equal(out.needsMunitBump, true);
+  assert.equal(out.swappable, true);
+  assert.equal(out.sites.filter((s) => s.effective).length, 2);
+}));
+
+test('profile dependencies and dependencyManagement are sites; project-level sites still get profile: null', () => withDir((dir) => {
+  writeFileSync(join(dir, 'pom.xml'), POM(
+    build(plugin('3.7.7')) +
+    `<profiles><profile><id>p</id>${deps(dep('munit-runner', '2.3.9'))}${managedDeps(dep('munit-tools', '2.3.9'))}</profile></profiles>`,
+  ));
+  const { out } = detect(dir);
+  assert.deepEqual(out.sites.map((s) => [s.artifactId, s.section, s.profile]), [
+    ['munit-maven-plugin', 'build/plugins', null],
+    ['munit-runner', 'profiles/p/dependencies', 'p'],
+    ['munit-tools', 'profiles/p/dependencyManagement', 'p'],
+  ]);
+  // The plugin decides: 3.x at the project level, no plugin in the profile.
+  assert.equal(out.munitVersion, '3.7.7');
+  assert.equal(out.needsMunitBump, false);
+}));
+
+test('a ${property} declared only in a profile <properties> resolves there; no top-level owner', () => withDir((dir) => {
+  writeFileSync(join(dir, 'pom.xml'), POM(profile('p', props({ 'munit.version': '2.3.18' }) + build(plugin('${munit.version}')))));
+  const { out } = detect(dir);
+  assert.equal(out.munitVersion, '2.3.18');
+  assert.equal(out.sites[0].propertyPom, null);
+  assert.deepEqual(out.sites[0].propertyProfiles, [{ pom: join(dir, 'pom.xml'), profile: 'p' }]);
+  assert.equal(out.swappable, true);
+}));
+
+// The cases below were checked against `mvn help:effective-pom` (Maven 3.9.16).
+
+test('P1: project-level ${munit.version} set only in a profile <properties> is read (Maven uses 2.3.9 when active)', () => withDir((dir) => {
+  writeFileSync(join(dir, 'pom.xml'), POM(build(plugin('${munit.version}')) + profile('p', props({ 'munit.version': '2.3.9' }))));
+  const { out } = detect(dir);
+  assert.equal(out.munitVersion, '2.3.9');
+  assert.equal(out.needsMunitBump, true);
+  assert.equal(out.swappable, true);
+}));
+
+test('P2: a profile 2.3.9 overriding a top-level munit.version=3.0.0 needs a bump (lowest possible value)', () => withDir((dir) => {
+  writeFileSync(join(dir, 'pom.xml'), POM(
+    props({ 'munit.version': '3.0.0' }) + build(plugin('${munit.version}')) + profile('p', props({ 'munit.version': '2.3.9' })),
+  ));
+  const { out } = detect(dir);
+  assert.equal(out.munitVersion, '2.3.9');
+  assert.equal(out.needsMunitBump, true);
+  assert.equal(out.sites[0].propertyPom, join(dir, 'pom.xml'));
+}));
+
+test('P3: a child build/plugins version shadows a parent profile build/plugins literal (Maven uses the child 3.7.7)', () => withDir((dir) => {
+  const app = layout(dir, { app: build(plugin('3.7.7')), parent: profile('p', build(plugin('2.3.9'))) });
+  const { out } = detect(app);
+  assert.equal(out.munitVersion, '3.7.7');
+  assert.equal(out.needsMunitBump, false);
+  assert.equal(out.swappable, true);
+  const parentSite = out.sites.find((s) => s.profile === 'p');
+  assert.equal(parentSite.effective, false);
+  assert.equal(parentSite.shadowedBy, join(app, 'pom.xml'));
+}));
+
+test('P4: a child build/plugins version shadows a parent profile pluginManagement literal', () => withDir((dir) => {
+  const app = layout(dir, { app: build(plugin('3.7.7')), parent: profile('p', managed(plugin('2.3.9'))) });
+  const { out } = detect(app);
+  assert.equal(out.munitVersion, '3.7.7');
+  assert.equal(out.needsMunitBump, false);
+  assert.equal(out.swappable, true);
+}));
+
+test('a child profile pluginManagement literal is shadowed by the child build/plugins version', () => withDir((dir) => {
+  writeFileSync(join(dir, 'pom.xml'), POM(build(plugin('3.7.7')) + profile('p', managed(plugin('2.3.9')))));
+  const { out } = detect(dir);
+  assert.equal(out.needsMunitBump, false);
+  assert.equal(out.sites.find((s) => s.profile === 'p').effective, false);
+}));
+
+test('a parent profile literal is NOT shadowed by a child pluginManagement (managed loses to a plugin version)', () => withDir((dir) => {
+  const app = layout(dir, { app: managed(plugin('3.7.7')), parent: profile('p', build(plugin('2.3.9'))) });
+  const { out } = detect(app);
+  assert.equal(out.munitVersion, '2.3.9');
+  assert.equal(out.swappable, false);
+}));
+
+test('P5: the child top-level munit.version beats a parent profile value (properties resolve against the app model)', () => withDir((dir) => {
+  const app = layout(dir, {
+    app: props({ 'munit.version': '3.0.0' }),
+    parent: profile('p', props({ 'munit.version': '2.3.9' }) + build(plugin('${munit.version}'))),
+  });
+  const { out } = detect(app);
+  assert.equal(out.munitVersion, '3.0.0');
+  assert.equal(out.needsMunitBump, false);
+  assert.equal(out.sites[0].propertyPom, join(app, 'pom.xml'));
+}));
+
+test('two profiles without an <id> get distinct sections', () => withDir((dir) => {
+  writeFileSync(join(dir, 'pom.xml'), POM(
+    `<profiles><profile>${build(plugin('2.3.9'))}</profile><profile>${build(plugin('2.3.18'))}</profile></profiles>`,
+  ));
+  const { out } = detect(dir);
+  assert.deepEqual(out.sites.map((s) => s.section), ['profiles/#1/build/plugins', 'profiles/#2/build/plugins']);
+}));
+
+test('a literal in a parent profile is not swappable (shared ancestor) and the reason names the profile', () => withDir((dir) => {
+  const app = layout(dir, { parent: profile('ci', build(plugin('2.3.9'))) });
+  const { out } = detect(app);
+  assert.equal(out.needsMunitBump, true);
+  assert.equal(out.swappable, false);
+  assert.match(out.sites[0].reason, /shared parent pom .* \(profile ci\)/);
+}));

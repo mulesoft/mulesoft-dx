@@ -10,8 +10,8 @@
 // Step 3c can decide whether to bump it for the baseline build. Validation-only:
 // never prompts, downloads, or mutates the project.
 //
-// Why: the baseline build must run on Maven 3.9.0–3.9.15 (checked as a pre-req in
-// Step 1). MMP 3.x crashes on Maven >= 3.9 (it was built against Maven 3.8's
+// Why: the baseline build must run on Maven 3.9.x or 3.10.x (checked as a pre-req
+// in Step 1). MMP 3.x crashes on Maven >= 3.9 (it was built against Maven 3.8's
 // Eclipse Aether, which Maven 3.9 replaced with Maven Resolver) with
 //   NoClassDefFoundError: org/eclipse/aether/connector/basic/BasicRepositoryConnectorFactory
 // The fix is NOT to downgrade Maven to the EOL 3.8 line — it is to bump MMP to the
@@ -54,7 +54,7 @@ function log(msg) {
 const MMP_GROUP_ID = "org.mule.tools.maven";
 const MMP_ARTIFACT_ID = "mule-maven-plugin";
 
-// Lowest MMP major that runs on the required Maven 3.9.x line. MMP 3.x was built
+// Lowest MMP major that runs on the supported Maven lines (3.9.x / 3.10.x). MMP 3.x was built
 // against Maven 3.8's Eclipse Aether; Maven 3.9 replaced it with Maven Resolver,
 // so MMP < 4 crashes on 3.9.x (NoClassDefFoundError: …BasicRepositoryConnectorFactory).
 // Fixed compatibility boundary, NOT a target version (latest 4.x is resolved live
@@ -170,19 +170,19 @@ function main() {
   result.pluginMajor = majorOf(result.pluginVersion);
 
   // 3. Decide whether Step 3c must bump MMP for the baseline build.
-  //    MMP 3.x cannot run on Maven 3.9.x (the required range) → bump to latest 4.x.
-  //    MMP 4.x already runs on 3.9.x → build as-is.
+  //    MMP 3.x cannot run on Maven >= 3.9 (the required range) → bump to latest 4.x.
+  //    MMP 4.x already runs on 3.9.x / 3.10.x → build as-is.
   if (result.pluginMajor !== null && result.pluginMajor < MMP_MIN_MAJOR_FOR_MAVEN_39) {
     result.needsPluginBump = true;
     result.notes.push(
       `Current mule-maven-plugin ${result.pluginVersion} is on the 3.x line and cannot ` +
-      `run on Maven 3.9.x. Step 3c will build the baseline on the latest 4.x MMP ` +
+      `run on Maven 3.9+. Step 3c will build the baseline on the latest 4.x MMP ` +
       `(resolved live from Maven metadata) — for the baseline build only, not persisted.`
     );
   } else {
     result.notes.push(
       `Current mule-maven-plugin ${result.pluginVersion} is 4.x — compatible with ` +
-      `Maven 3.9.x. Baseline builds as-is; no plugin bump needed.`
+      `Maven 3.9.x / 3.10.x. Baseline builds as-is; no plugin bump needed.`
     );
   }
   return emit(result, outPath);

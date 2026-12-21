@@ -37,12 +37,6 @@
 //   immediate parent only (retained for backward compatibility). `ok` is true when
 //   errors[] is empty. Exit code: 1 when errors[] is non-empty.
 
-// Required Maven line (major 3, minor 9, any patch). See header note. The label
-// is derived from these so user-facing messages never hardcode the version.
-const MAVEN_REQUIRED_MAJOR = 3;
-const MAVEN_SUPPORTED_MINORS = [9, 10];
-const MAVEN_REQUIRED_LABEL = MAVEN_SUPPORTED_MINORS.map((m) => `${MAVEN_REQUIRED_MAJOR}.${m}.x`).join(" or ");
-
 // Required DX Mule plugin floor (JDK-download, describe-connector auth and
 // describe-connector on runtimes released from 2026-10-07 — see lib/anypoint.mjs
 // for the three reasons). Detect-and-instruct:
@@ -59,6 +53,8 @@ import { dirname, resolve, join } from "node:path";
 import { readPomProject, child, findParentPomPath } from "./_pom_utils.mjs";
 import { checkReleasesRepo, RELEASES_REPO_URL } from "../lib/releases-repo.mjs";
 import { detectCredentialKind, duplicateServerIdsIn } from "../lib/maven-settings.mjs";
+// Required Maven line (3.9.x or 3.10.x, any patch). See header note.
+import { MAVEN_REQUIRED_LABEL, parseMavenVersion, isMavenOnRequiredLine } from "../lib/maven-version.mjs";
 
 // Don't crash if a downstream consumer (e.g. `head`) closes stdout early.
 process.stdout.on("error", (e) => { if (e.code === "EPIPE") process.exit(0); });
@@ -78,24 +74,6 @@ function tryExec(cmd, args) {
   if (r.error) return { ok: false, out: "", error: r.error.message };
   const combined = `${r.stdout || ""}${r.stderr || ""}`.trim();
   return { ok: r.status === 0, out: combined };
-}
-
-// Parse "Apache Maven 3.9.6 (...)" from `mvn -v`. Returns { major, minor, patch,
-// version } or null.
-function parseMavenVersion(out) {
-  const m = /Apache Maven\s+(\d+)\.(\d+)(?:\.(\d+))?/i.exec(out);
-  if (!m) return null;
-  return {
-    major: Number(m[1]),
-    minor: Number(m[2]),
-    patch: m[3] ? Number(m[3]) : 0,
-    version: `${m[1]}.${m[2]}${m[3] ? "." + m[3] : ""}`,
-  };
-}
-
-// True when the parsed Maven version is on a supported line (3.9.x or 3.10.x, any patch).
-function isMavenOnRequiredLine(v) {
-  return v.major === MAVEN_REQUIRED_MAJOR && MAVEN_SUPPORTED_MINORS.includes(v.minor);
 }
 
 function main() {

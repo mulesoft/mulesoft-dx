@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **`agent-network`** (new, draft): project-level skill for any Agent Network project (`agent-network.yaml` + `exchange.json`). Owns scaffolding, `project build` and its network-wide error codes, `run-local` (including `LOCAL_MODELWALLET_CHECK` and the gateway-restart caveat), opening the local control center on request (port read from `.deployment/local/local-deploy.json`), `exchange.json` dependencies, variables and secrets, and the publish/deploy approval gate. `scripts/fetch-schemas.sh` downloads the published `agent-fabric-schema` jar into a local cache (JSON schemas and `model-router-*.yaml` examples) instead of vendoring them. Documents that a variable is only seen as declared when it has a `description`; without one `project build` fails with 1009.
+- **`model-router`** (new, draft): authors, debugs and connects Agent Network model routers (`modelRouters`). References cover the router language, router build errors (1053 to 1063, 1097), harness `configure`, trace debugging and `view-logs`, and LLM references, provider assets and model selection. Project-level steps (build, run-local, control center, publish, deploy) are delegated to `agent-network`. `agent-network/scripts/fetch-asset.sh` downloads an Exchange asset file (defaults fit provider llm-metadata; classifier, packaging, type and dependency shape are parameters). Requires substitutions of unavailable models to be reported, never silent.
+
 ### Fixed
 
 - **`upgrade-mule-app`** — `editMunitRuntimeVersion` now sets `<runtimeVersion>` in every `munit-maven-plugin` block, not just the first. An app that declares the plugin in `pluginManagement` and in several default-active profiles (e.g. `DeploymentToExchange` and `DeploymentToCloudHubOrLocal`) previously got the edit in the first block only, so MUnit booted the `minMuleVersion` floor runtime (4.9.0 instead of 4.9.22) and failed with `EnumConstantNotPresentException: JAVA_25` or ran 0 tests. Each edited block is reported in the log; literal pins and `${prop}` references behave as before.

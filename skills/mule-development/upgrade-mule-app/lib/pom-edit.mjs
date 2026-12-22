@@ -1972,7 +1972,7 @@ export function classifyDeploymentTarget(d, targetMule, targetJava) {
   const java = d.javaVersion || p.java || imageDefaultJava;
   const problems = [];
   let suggestion = null;
-  const hintRm = `copy the exact value from Runtime Manager's runtime-version dropdown for that target (or \`anypoint-cli-v4 runtime-mgr\` / the release notes)`;
+  const hintRm = `copy the exact value from Runtime Manager's runtime-version dropdown for that target, or from the runtime release notes`;
 
   switch (p.format) {
     case 'image': {

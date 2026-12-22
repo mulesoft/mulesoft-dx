@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bumpOwnVersion, repointParentVersion, insertOwnVersion, setParentRelativePath, restoreParentBlock } from './pom-edit.mjs';
+import { bumpOwnVersion, repointParentVersion, insertOwnVersion, setParentRelativePath, restoreParentBlock, insertProperty } from './pom-edit.mjs';
 
 // These tests pin the comment handling of every writer that locates the
 // top-level <parent> block: a commented-out <parent> (left behind when a team
@@ -279,3 +279,76 @@ test('restoreParentBlock: no comments (regression), no-op when already equal', (
   assert.equal(restoreParentBlock(p, bp, l), false);
   assert.equal(l[0].status, 'no-op');
 }));
+
+// insertProperty: by default the first build/profile <properties> is the target —
+// so the compiler-level, app.runtime and mule.maven.plugin.version callers can still
+// write a property into a profile when that is the pom's only block (a known gap, left
+// for a follow-up); `topLevelOnly` (used for the MUnit ancestor overrides) skips
+// profile blocks so the property applies whichever profiles are active.
+const PROFILE_ONLY = '<project><modelVersion>4.0.0</modelVersion><profiles><profile><id>p</id><properties><foo>bar</foo></properties></profile></profiles></project>';
+
+test('insertProperty default still picks a profile <properties> when it is the only block (current behaviour, not a contract)', () => {
+  const r = insertProperty(PROFILE_ONLY, 'x', '1');
+  assert.equal(r.inserted, true);
+  assert.match(r.text, /<profile><id>p<\/id><properties><foo>bar<\/foo>\s*<x>1<\/x>/);
+});
+
+test('insertProperty topLevelOnly creates a project-level <properties> instead of using the profile one', () => {
+  const r = insertProperty(PROFILE_ONLY, 'x', '1', { topLevelOnly: true });
+  assert.equal(r.inserted, true);
+  assert.match(r.text, /<\/modelVersion>\s*<properties>\s*<x>1<\/x>\s*<\/properties>/);
+  assert.match(r.text, /<properties><foo>bar<\/foo><\/properties>/);
+});
+
+test('insertProperty topLevelOnly: a name only the profile declares is still inserted at the top level', () => {
+  const pom = PROFILE_ONLY.replace('<foo>bar</foo>', '<x>0</x>');
+  const r = insertProperty(pom, 'x', '1', { topLevelOnly: true });
+  assert.equal(r.inserted, true);
+  assert.match(r.text, /<\/modelVersion>\s*<properties>\s*<x>1<\/x>/);
+});
+
+test('insertProperty reports why nothing was inserted', () => {
+  assert.equal(insertProperty('<project><properties><x>0</x></properties></project>', 'x', '1').reason, 'exists');
+  assert.equal(insertProperty('not a pom', 'x', '1').reason, 'no-anchor');
+});
+
+// topLevelOnly edge cases: comments and unusual formatting must not let the override
+// slip into a profile, and a self-closing <properties/> must not become a second block.
+const PROFILE_PROPS = '<profile><id>p</id><properties><foo>bar</foo></properties></profile>';
+const topLevelOverride = (pom) => insertProperty(pom, 'x', '1', { topLevelOnly: true }).text;
+
+test('topLevelOnly: a commented </profiles> inside the block does not end the profiles range', () => {
+  const out = topLevelOverride(`<project><modelVersion>4.0.0</modelVersion><profiles><!-- moved </profiles> -->${PROFILE_PROPS}</profiles></project>`);
+  assert.match(out, /<properties><foo>bar<\/foo><\/properties>/);
+  assert.match(out, /<\/modelVersion>\s*<properties>\s*<x>1<\/x>/);
+});
+
+test('topLevelOnly: a commented <profiles> before the real one does not hide it', () => {
+  const out = topLevelOverride(`<project><modelVersion>4.0.0</modelVersion><!-- <profiles> --><profiles>${PROFILE_PROPS}</profiles></project>`);
+  assert.match(out, /<properties><foo>bar<\/foo><\/properties>/);
+  assert.match(out, /<\/modelVersion>\s*<properties>\s*<x>1<\/x>/);
+});
+
+test('topLevelOnly: <profiles > with whitespace is still recognised', () => {
+  const out = topLevelOverride(`<project><modelVersion>4.0.0</modelVersion><profiles >${PROFILE_PROPS}</profiles ></project>`);
+  assert.match(out, /<properties><foo>bar<\/foo><\/properties>/);
+  assert.match(out, /<\/modelVersion>\s*<properties>\s*<x>1<\/x>/);
+});
+
+test('a self-closing <properties/> is expanded, never duplicated', () => {
+  const out = insertProperty('<project>\n  <modelVersion>4.0.0</modelVersion>\n  <properties/>\n</project>', 'x', '1').text;
+  assert.equal((out.match(/<properties>/g) || []).length, 1);
+  assert.match(out, /<properties>\n    <x>1<\/x>\n  <\/properties>/);
+});
+
+test('<properties > with whitespace is the existing block, not a reason to create one', () => {
+  const out = insertProperty('<project><modelVersion>4.0.0</modelVersion><properties ><a>b</a></properties ></project>', 'x', '1').text;
+  assert.equal((out.match(/<properties\s*>/g) || []).length, 1);
+  assert.match(out, /<a>b<\/a>\s*<x>1<\/x>/);
+});
+
+test('a commented-out property of the same name does not count as declared', () => {
+  const r = insertProperty('<project><properties><!-- <x>0</x> --></properties></project>', 'x', '1');
+  assert.equal(r.inserted, true);
+  assert.match(r.text, /<x>1<\/x>/);
+});

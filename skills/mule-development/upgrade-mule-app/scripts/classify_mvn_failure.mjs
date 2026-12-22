@@ -7,11 +7,20 @@
 // Part of upgrade-mule-app skill.
 //
 // Classify a FAILED mvn run by whose credential was rejected, so Step 16/17 can
-// stop on a credential problem instead of spending a code/test-fix retry on it.
+// stop on a credential problem instead of spending a code/test-fix retry on it. Also names
+// the one toolchain incompatibility Step 3c's baseline build hits on its own: MUnit 2.x on
+// the required Maven 3.9.x.
 //
 // Usage: node scripts/classify_mvn_failure.mjs <mvn-log-file>
 // Output JSON (stdout): { kind, repoId, url, artifact, hint }
-//   kind: 'mulesoft-ee-auth' | 'exchange-auth' | 'other-repo-auth' | 'none'
+//   kind: 'mulesoft-ee-auth' | 'exchange-auth' | 'other-repo-auth' | 'munit-maven-incompat' | 'none'
+//     mulesoft-ee-auth / other-repo-auth  the user's own repository credentials are needed
+//     exchange-auth                       the Anypoint CLI session expired
+//     munit-maven-incompat                munit-maven-plugin 2.x crashed on Maven 3.9.x
+//                                         (`NullPointerException: modelCacheFactory cannot be
+//                                         null`) — not an app defect, not a credential problem;
+//                                         remedy: MUnit 3.x (or a packaging-only baseline)
+//     none                                none of the above (a code/test/build defect)
 // Exit code is always 0 for a readable log (the answer is in `kind`).
 import { readFileSync } from 'node:fs';
 import { classifyMavenFailure } from '../lib/maven-settings.mjs';

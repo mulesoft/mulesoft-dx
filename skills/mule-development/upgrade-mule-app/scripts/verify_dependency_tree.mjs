@@ -42,7 +42,9 @@
 //   <projectDir>/tmp/dep-tree-verify-<mode>.json.
 //
 // Output JSON: { projectDir, mode, expectedFile, matched[], mismatches[],
-//   missingFromTree[], resolvedOnlyByTree[], stop, buildOk, warnings[], notes[] }.
+//   missingFromTree[], resolvedOnlyByTree[], stop, buildOk, authFailureSuspected,
+//   networkTimeoutSuspected, warnings[], notes[] }. On a failed tree build at most one of the two
+//   *Suspected flags is true (a network timeout wins over a 401 that only appeared as a warning).
 //   Each mismatch: { groupId, artifactId, expected, resolved, managedFrom?,
 //   likelyCause }.
 //
@@ -55,7 +57,7 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve, join } from "node:path";
-import { writeMavenSettings, looksLikeAuthFailure, cleanupMavenSettings } from "../lib/maven-settings.mjs";
+import { writeMavenSettings, looksLikeAuthFailure, classifyMavenFailure, cleanupMavenSettings, MAVEN_NETWORK_TIMEOUT_ARGS } from "../lib/maven-settings.mjs";
 
 // Don't crash if a downstream consumer (e.g. `head`) closes stdout early.
 process.stdout.on("error", (e) => { if (e.code === "EPIPE") process.exit(0); });
@@ -123,14 +125,18 @@ function runTree(projectDir, includesCsv, settingsPath) {
     [
       "-B", // batch mode: no ANSI, stable output
       ...(settingsPath ? ["-s", settingsPath] : []),
+      ...MAVEN_NETWORK_TIMEOUT_ARGS, // a stalled download fails in minutes, not Maven's 30 min default
       "dependency:tree",
       `-Dincludes=${includesCsv}`,
       "-DoutputType=text",
     ],
     { cwd: projectDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
   );
-  if (r.error) return { ok: false, out: "", err: r.error.message };
-  return { ok: r.status === 0, out: `${r.stdout || ""}${r.stderr || ""}` };
+  // Keep whatever Maven printed even when spawnSync reports an error (e.g. ENOBUFS): the partial
+  // output is still what classifyMavenFailure and the "Maven output (tail)" warning read.
+  const out = `${r.stdout || ""}${r.stderr || ""}`;
+  if (r.error) return { ok: false, out, err: r.error.message };
+  return { ok: r.status === 0, out };
 }
 
 function main() {
@@ -170,6 +176,7 @@ function main() {
     stop: false,
     buildOk: false,
     authFailureSuspected: false,
+    networkTimeoutSuspected: false,
     warnings: [],
     notes: [],
   };
@@ -212,19 +219,31 @@ function main() {
   cleanupMavenSettings(settings.path); // mvn already read it; don't leave a plaintext credential in /tmp
   if (!tree.ok) {
     result.buildOk = false;
-    if (looksLikeAuthFailure(tree.out)) {
-      result.authFailureSuspected = true;
+    // One classification decides, so the two flags are never both set: a failure that classifies as a
+    // network timeout never also reports an expired session, even when the log holds a recovered
+    // `[WARNING]` 401 that looksLikeAuthFailure() (a 401 anywhere) would still match. Everything else
+    // keeps the 401-anywhere auth check.
+    const failure = classifyMavenFailure(tree.out);
+    if (failure.kind === "network-timeout") {
+      // A stalled/unreachable repository is an environment problem, not a dependency defect: say
+      // which download and what the user should check instead of the generic operational stop.
+      result.networkTimeoutSuspected = true;
+      result.warnings.push(`mvn dependency:tree failed. Cannot verify resolved versions. ${failure.hint}`);
+    } else {
+      if (looksLikeAuthFailure(tree.out)) {
+        result.authFailureSuspected = true;
+        result.warnings.push(
+          "This looks like an expired/invalid Anypoint CLI session (401/Unauthorized), " +
+          "not a dependency or code defect — re-running the classifier or editing a POM will not fix it. " +
+          "Ask the user for permission to re-authenticate the Anypoint CLI to refresh the session, then retry " +
+          "this step. Do not re-authenticate without asking first."
+        );
+      }
       result.warnings.push(
-        "This looks like an expired/invalid Anypoint CLI session (401/Unauthorized), " +
-        "not a dependency or code defect — re-running the classifier or editing a POM will not fix it. " +
-        "Ask the user for permission to re-authenticate the Anypoint CLI to refresh the session, then retry " +
-        "this step. Do not re-authenticate without asking first."
+        `mvn dependency:tree failed. Cannot verify resolved versions. ` +
+        `Maven output (tail): ${tree.out.trim().split("\n").slice(-8).join(" | ") || tree.err || "(no output)"}`
       );
     }
-    result.warnings.push(
-      `mvn dependency:tree failed. Cannot verify resolved versions. ` +
-      `Maven output (tail): ${tree.out.trim().split("\n").slice(-8).join(" | ") || tree.err || "(no output)"}`
-    );
     result.stop = true;
     return emit(result, outPath, 1);
   }

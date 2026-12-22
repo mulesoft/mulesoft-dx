@@ -120,6 +120,51 @@ test('an auth failure is not compared and not recorded', () => {
   });
 });
 
+const TIMEOUT_LOG = '[INFO] BUILD FAILURE\n[ERROR] Failed to execute goal on project app: Could not resolve dependencies for project com.example:app:jar:1.0: Could not transfer artifact com.example:dummy:jar:1.0 from/to central (http://127.0.0.1:18005/): Read timed out -> [Help 1]\n';
+
+test('a network timeout is its own kind: not generic, not compared, not recorded, no fix-attempt retry', () => {
+  withDir((dir) => {
+    for (const n of [1, 2, 3]) {
+      const r = check(dir, `build-${n}.log`, TIMEOUT_LOG);
+      assert.equal(r.kind, 'network-timeout');
+      assert.equal(r.verdict, 'none');
+      assert.equal(r.signature, null);
+      assert.equal(r.occurrence, 0);
+      assert.deepEqual(r.summary, ['read timeout: com.example:dummy:jar:1.0 from central (http://127.0.0.1:18005/)']);
+      assert.match(r.hint, /not a code defect/);
+      assert.match(r.hint, /edit nothing, spend no fix attempt and take no new attempt number/);
+      assert.match(r.hint, /network, VPN and proxy access to http:\/\/127\.0\.0\.1:18005\//);
+    }
+    assert.ok(!existsSync(join(dir, 'fingerprints.jsonl')));
+  });
+});
+
+test('a connect timeout is summarised as a connect timeout; a munit log is skipped the same way', () => {
+  withDir((dir) => {
+    const r = check(dir, 'munit-1.log', '[ERROR] Failed to execute goal x: Could not transfer artifact a:b:jar:1 from/to central (http://h:1/): Connect to h:1 [/10.0.0.1] failed: Connect timed out\n');
+    assert.equal(r.phase, 'munit');
+    assert.equal(r.kind, 'network-timeout');
+    assert.deepEqual(r.summary, ['connect timeout: a:b:jar:1 from central (http://h:1/)']);
+  });
+});
+
+test('a network timeout between two identical failures leaves the chain intact (it spends no attempt)', () => {
+  const compile = '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.14.1:compile (default-compile) on project app: Compilation failure\n[ERROR] /src/main/java/Foo.java:[3,5] cannot find symbol\n';
+  withDir((dir) => {
+    assert.equal(check(dir, 'build-1.log', compile).verdict, 'new');
+    // The skill reuses attempt number 2 for the retry after a timeout, so attempt 2 is the real rebuild.
+    assert.equal(check(dir, 'build-2.log', TIMEOUT_LOG).kind, 'network-timeout');
+    assert.equal(check(dir, 'build-2.log', compile).verdict, 'repeat');
+  });
+});
+
+test('an auth failure still wins over a timeout in the same log', () => {
+  withDir((dir) => {
+    const r = check(dir, 'build-1.log', AUTH_LOG + TIMEOUT_LOG);
+    assert.equal(r.kind, 'auth');
+  });
+});
+
 test('munit-maven-incompat (MUnit 2.x on Maven 3.9) is not labelled auth: it is fingerprinted like any failure', () => {
   const munit2 = [
     '[WARNING] There was an error while creating an Aether service',

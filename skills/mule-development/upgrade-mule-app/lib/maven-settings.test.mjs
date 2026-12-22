@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { writeMavenSettings, looksLikeAuthFailure, classifyMavenFailure, cleanupMavenSettings, detectCredentialKind, findDuplicateServerIds, duplicateServerIdsIn } from './maven-settings.mjs';
+import { writeMavenSettings, looksLikeAuthFailure, classifyMavenFailure, cleanupMavenSettings, detectCredentialKind, findDuplicateServerIds, duplicateServerIdsIn, MAVEN_NETWORK_TIMEOUT_ARGS, MAVEN_READ_TIMEOUT_MS, MAVEN_CONNECT_TIMEOUT_MS } from './maven-settings.mjs';
 import { existsSync } from 'node:fs';
 
 // These tests exercise the pure settings.xml patching path with a fixture
@@ -816,4 +816,187 @@ test('duplicateServerIdsIn reads a file and returns [] when it is missing', () =
   assert.deepEqual(duplicateServerIdsIn(p), ['x']);
   assert.deepEqual(duplicateServerIdsIn(join(dir, 'missing.xml')), []);
   rmSync(dir, { recursive: true, force: true });
+});
+
+// --- classifyMavenFailure: network-timeout ----------------------------------
+//
+// Maven 3.9.16 text, observed with -Daether.connector.requestTimeout / connectTimeout against a
+// stalled / unreachable local server. The text before `Could not transfer` varies; the tail is stable.
+
+const READ_JAR_LOG = [
+  '[INFO] BUILD FAILURE',
+  '[ERROR] Failed to execute goal on project app: Could not resolve dependencies for project com.example:app:jar:1.0: Could not transfer artifact com.example:dummy:jar:1.0 from/to central (http://127.0.0.1:18005/): Read timed out -> [Help 1]',
+].join('\n');
+
+test('MAVEN_NETWORK_TIMEOUT_ARGS holds the Maven 3.9 and 3.10 aether flag pairs, built from the exported millisecond constants', () => {
+  assert.equal(MAVEN_READ_TIMEOUT_MS, 120000);
+  assert.equal(MAVEN_CONNECT_TIMEOUT_MS, 30000);
+  assert.deepEqual(MAVEN_NETWORK_TIMEOUT_ARGS, [
+    '-Daether.connector.requestTimeout=120000',
+    '-Daether.connector.connectTimeout=30000',
+    '-Daether.transport.http.requestTimeout=120000',
+    '-Daether.transport.http.connectTimeout=30000',
+  ]);
+});
+
+test('classifyMavenFailure: a jar "Read timed out" is network-timeout/read, with artifact, repo id and url', () => {
+  const r = classifyMavenFailure(READ_JAR_LOG);
+  assert.equal(r.kind, 'network-timeout');
+  assert.equal(r.timeoutType, 'read');
+  assert.equal(r.artifact, 'com.example:dummy:jar:1.0');
+  assert.equal(r.repoId, 'central');
+  assert.equal(r.url, 'http://127.0.0.1:18005/');
+  assert.deepEqual(Object.keys(r).sort(), ['artifact', 'hint', 'kind', 'repoId', 'timeoutType', 'url']);
+});
+
+test('classifyMavenFailure: the network-timeout hint names artifact, repo, url and the stall, and says it is not an app defect', () => {
+  const { hint } = classifyMavenFailure(READ_JAR_LOG);
+  assert.match(hint, /com\.example:dummy:jar:1\.0/);
+  assert.match(hint, /'central'/);
+  assert.match(hint, /http:\/\/127\.0\.0\.1:18005\//);
+  assert.match(hint, /download stalled \(no data received for 120 s\)/);
+  assert.match(hint, /It needs working network, VPN and proxy access to http:\/\/127\.0\.0\.1:18005\//);
+  // Diagnosis only: what to do next differs per step and is in SKILL.md, not in the hint.
+  assert.doesNotMatch(hint, /re-run/i);
+  assert.match(hint, /not a defect in the app/);
+});
+
+test('classifyMavenFailure: the pom / artifact-descriptor form names the pom that timed out', () => {
+  const r = classifyMavenFailure(
+    '[ERROR] Failed to execute goal on project app: Failed to read artifact descriptor for com.example:dummy:jar:1.0: The following artifacts could not be resolved: com.example:dummy:pom:1.0 (absent): Could not transfer artifact com.example:dummy:pom:1.0 from/to central (http://127.0.0.1:18005/): Read timed out'
+  );
+  assert.equal(r.kind, 'network-timeout');
+  assert.equal(r.timeoutType, 'read');
+  assert.equal(r.artifact, 'com.example:dummy:pom:1.0');
+  assert.equal(r.repoId, 'central');
+});
+
+test('classifyMavenFailure: the plugin-resolution form is a network-timeout too', () => {
+  const r = classifyMavenFailure(
+    '[ERROR] Plugin org.apache.maven.plugins:maven-clean-plugin:3.2.0 or one of its dependencies could not be resolved: Failed to read artifact descriptor for org.apache.maven.plugins:maven-clean-plugin:jar:3.2.0: Could not transfer artifact org.apache.maven.plugins:maven-clean-plugin:pom:3.2.0 from/to bh (http://127.0.0.1:18080/): Read timed out -> [Help 1]'
+  );
+  assert.equal(r.kind, 'network-timeout');
+  assert.equal(r.artifact, 'org.apache.maven.plugins:maven-clean-plugin:pom:3.2.0');
+  assert.equal(r.repoId, 'bh');
+  assert.equal(r.url, 'http://127.0.0.1:18080/');
+});
+
+test('classifyMavenFailure: "Connect timed out" is network-timeout/connect, and the hint says could not connect within 30 s', () => {
+  const r = classifyMavenFailure(
+    '[ERROR] Failed to execute goal on project app: Could not resolve dependencies for project com.example:app:jar:1.0: Could not transfer artifact com.example:dummy:jar:1.0 from/to central (http://127.0.0.1:18009/): Connect to 127.0.0.1:18009 [/127.0.0.1] failed: Connect timed out -> [Help 1]'
+  );
+  assert.equal(r.kind, 'network-timeout');
+  assert.equal(r.timeoutType, 'connect');
+  assert.equal(r.artifact, 'com.example:dummy:jar:1.0');
+  assert.equal(r.repoId, 'central');
+  assert.equal(r.url, 'http://127.0.0.1:18009/');
+  assert.match(r.hint, /could not connect within 30 s/);
+  assert.doesNotMatch(r.hint, /no data received/);
+});
+
+test('classifyMavenFailure: "Operation timed out" (the OS gave up on the connect first) is network-timeout/connect', () => {
+  const r = classifyMavenFailure(
+    '[ERROR] Could not transfer artifact com.example:dummy:jar:1.0 from/to corp-nexus (https://nexus.corp.example/repo): Connect to nexus.corp.example:443 [nexus.corp.example/10.1.2.3] failed: Operation timed out'
+  );
+  assert.equal(r.kind, 'network-timeout');
+  assert.equal(r.timeoutType, 'connect');
+  assert.equal(r.repoId, 'corp-nexus');
+  assert.equal(r.url, 'https://nexus.corp.example/repo');
+});
+
+test('classifyMavenFailure: "Connection timed out" (Linux ConnectException), with and without the trailing repeat, is network-timeout/connect', () => {
+  for (const tail of ['Connection timed out', 'Connection timed out (Connection timed out)']) {
+    const r = classifyMavenFailure(
+      `[ERROR] Could not transfer artifact com.example:dummy:jar:1.0 from/to corp-nexus (https://nexus.corp.example/repo): Connect to nexus.corp.example:443 [nexus.corp.example/1.2.3.4] failed: ${tail}`
+    );
+    assert.equal(r.kind, 'network-timeout', tail);
+    assert.equal(r.timeoutType, 'connect');
+    assert.equal(r.repoId, 'corp-nexus');
+    assert.equal(r.url, 'https://nexus.corp.example/repo');
+    assert.match(r.hint, /could not connect within 30 s/);
+  }
+});
+
+test('classifyMavenFailure: lowercase spellings ("connection timed out", "read timed out") are matched too', () => {
+  const connect = classifyMavenFailure(
+    '[ERROR] Could not transfer artifact a:b:jar:1 from/to central (http://h:1/): Connect to h:1 [h/10.0.0.1] failed: connection timed out'
+  );
+  assert.equal(connect.kind, 'network-timeout');
+  assert.equal(connect.timeoutType, 'connect');
+  const read = classifyMavenFailure('[ERROR] Could not transfer artifact a:b:jar:1 from/to central (http://h:1/): read timed out');
+  assert.equal(read.kind, 'network-timeout');
+  assert.equal(read.timeoutType, 'read');
+});
+
+test('classifyMavenFailure: network-timeout is found with CRLF line endings', () => {
+  assert.equal(classifyMavenFailure(READ_JAR_LOG.split('\n').join('\r\n')).kind, 'network-timeout');
+});
+
+test('classifyMavenFailure: a column-0 stack-trace timeout counts only when the embedded container failed to boot', () => {
+  const transfer = 'Caused by: org.eclipse.aether.transfer.ArtifactTransferException: Could not transfer artifact a:b:pom:1 from/to studio (https://repository.mulesoft.org/nexus/content/groups/studio): Read timed out';
+  assert.equal(classifyMavenFailure([
+    'java.lang.IllegalStateException: Cannot start embedded container',
+    transfer,
+    '[ERROR] An error occurred: java.lang.IllegalStateException: Cannot start embedded container',
+  ].join('\n')).kind, 'network-timeout');
+  // Same stack line after a handled WARN, build failed for another reason: not the cause.
+  assert.equal(classifyMavenFailure([
+    'WARN  2026-12-10 11:41:41,170 [main] org.eclipse.aether: Failed to resolve optional artifact',
+    transfer,
+    '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.2.5:test (test) on project p: There are test failures',
+  ].join('\n')).kind, 'none');
+});
+
+test('classifyMavenFailure: a recovered [WARNING] timeout on a build that failed for another reason stays none', () => {
+  assert.equal(classifyMavenFailure([
+    '[WARNING] Could not transfer artifact com.example:dummy:jar:1.0 from/to central (http://127.0.0.1:18005/): Read timed out',
+    '[INFO] Downloaded from mirror: https://repo.example/com/example/dummy/1.0/dummy-1.0.jar (12 kB at 3.0 kB/s)',
+    '[INFO] BUILD FAILURE',
+    '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.14.1:compile (default-compile) on project app: Compilation failure',
+  ].join('\n')).kind, 'none');
+});
+
+test('classifyMavenFailure: timeout-looking text outside a "Could not transfer" line is none', () => {
+  assert.equal(classifyMavenFailure('[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project app: java.net.SocketTimeoutException: Read timed out').kind, 'none');
+  assert.equal(classifyMavenFailure('[ERROR] Tests run: 3, Failures: 1 <<< FAILURE! testClient Connect timed out').kind, 'none');
+});
+
+// Precedence. Auth beats timeout: a rejected credential is deterministic and only the user can fix
+// it, while a timeout can be transient, so a log holding both reports the auth failure (the
+// existing kinds' results are unchanged by the timeout check). Timeout beats munit-maven-incompat:
+// a download that timed out means the build did not get far enough for the MUnit crash to be why it
+// failed.
+const AUTH_ERROR_LINE = '[ERROR] Failed to read artifact descriptor for a:b:jar:1: Could not transfer artifact a:b:pom:1 from/to corp-nexus (https://nexus.corp.example/repo): status code: 401, reason phrase: Unauthorized (401)';
+const TIMEOUT_ERROR_LINE = '[ERROR] Failed to read artifact descriptor for c:d:jar:1: Could not transfer artifact c:d:pom:1 from/to central (http://127.0.0.1:18005/): Read timed out';
+
+test('classifyMavenFailure: precedence: a credential rejection beats a timeout in the same log, in either order', () => {
+  for (const lines of [[AUTH_ERROR_LINE, TIMEOUT_ERROR_LINE], [TIMEOUT_ERROR_LINE, AUTH_ERROR_LINE]]) {
+    const r = classifyMavenFailure(lines.join('\n'));
+    assert.equal(r.kind, 'other-repo-auth');
+    assert.equal(r.repoId, 'corp-nexus');
+  }
+  // Also the bare legacy 401 (no parsable repo) outranks a timeout.
+  assert.equal(classifyMavenFailure([TIMEOUT_ERROR_LINE, '[ERROR] Return code is: 401, ReasonPhrase: Unauthorized.'].join('\n')).kind, 'exchange-auth');
+});
+
+test('classifyMavenFailure: precedence: a timeout beats the MUnit 2.x incompatibility in the same log', () => {
+  const r = classifyMavenFailure([TIMEOUT_ERROR_LINE, MUNIT2_MAVEN39_LOG].join('\n'));
+  assert.equal(r.kind, 'network-timeout');
+  assert.equal(r.artifact, 'c:d:pom:1');
+  // ...and the MUnit log alone is unchanged.
+  assert.equal(classifyMavenFailure(MUNIT2_MAVEN39_LOG).kind, 'munit-maven-incompat');
+});
+
+test('classifyMavenFailure: ordinary failures keep their kind and carry no timeoutType', () => {
+  for (const log of [
+    "[ERROR] cvc-complex-type.3.2.2: Attribute 'method' is not allowed",
+    '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.14.1:compile (default-compile) on project app: Compilation failure',
+    '[ERROR] Could not transfer artifact a:b:jar:1 from/to central (https://repo.maven.apache.org/maven2): status code: 404, reason phrase: Not Found (404)',
+    '',
+  ]) {
+    const r = classifyMavenFailure(log);
+    assert.equal(r.kind, 'none');
+    assert.ok(!('timeoutType' in r));
+  }
+  assert.equal(classifyMavenFailure(AUTH_ERROR_LINE).kind, 'other-repo-auth');
 });

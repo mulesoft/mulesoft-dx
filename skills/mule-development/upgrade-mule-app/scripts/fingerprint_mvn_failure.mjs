@@ -33,7 +33,8 @@
 //                 never 'halt'. UUIDs, 0x addresses and temp-dir paths are normalised; any other
 //                 volatile text (ports, timings) makes every attempt look 'new', which is the
 //                 safe direction but means the guard does nothing for such a failure.
-//     auth      - a credential failure (see classify_mvn_failure.mjs). Not recorded and not
+//     auth      - a credential failure (classify_mvn_failure.mjs kinds exchange-auth,
+//                 mulesoft-ee-auth, other-repo-auth; its other kinds are not auth). Not recorded and not
 //                 compared: it never counts as a repeat. The skill gives an auth failure no
 //                 attempt number (the retry reuses it, so the chain stays intact); a caller that
 //                 numbers it anyway leaves a gap that restarts the count at 1 (a missed halt,
@@ -55,6 +56,7 @@ import { classifyMavenFailure } from '../lib/maven-settings.mjs';
 // different edit, then halt on the third identical failure in a row.
 const TOLERANCE = 1;
 const STATE_FILE = 'fingerprints.jsonl';
+const AUTH_KINDS = new Set(['mulesoft-ee-auth', 'exchange-auth', 'other-repo-auth']);
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 // [ERROR] lines Maven prints after every failed build; they say nothing about the failure.
 const BOILERPLATE_RES = [
@@ -243,7 +245,10 @@ function saveState() {
   }
 }
 
-if (classifyMavenFailure(text.replace(ANSI_RE, '')).kind !== 'none') {
+// Only the credential kinds are 'auth'. The classifier has other non-'none' kinds (e.g.
+// 'munit-maven-incompat', MUnit 2.x on Maven 3.9) that are not credential failures: they
+// are fingerprinted like any other failure instead of being skipped as auth.
+if (AUTH_KINDS.has(classifyMavenFailure(text.replace(ANSI_RE, '')).kind)) {
   if (existsSync(stateFile)) saveState();
   process.stdout.write(JSON.stringify({
     ...base, kind: 'auth', signature: null, occurrence: 0, verdict: 'none', summary: [], hint: HINTS.auth,

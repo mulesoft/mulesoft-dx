@@ -661,6 +661,86 @@ test('classifyMavenFailure: harmless 401-looking text stays none in column-0 sta
   assert.equal(classifyMavenFailure(log).kind, 'none');
 });
 
+// Trimmed excerpt of a real baseline-build log (a Mule 4.4.0 app, munit-maven-plugin 2.3.9 on
+// Maven 3.9): MUnit 2.x creates an Aether service built against Maven 3.8, which Maven 3.9
+// no longer provides. The exception is a column-0 stack-trace line after a `[WARNING]`; the
+// build then fails with the `[ERROR] Failed to execute goal ...munit-maven-plugin:2.3.9:test`
+// line.
+const MUNIT2_MAVEN39_LOG = [
+  '[INFO] --- munit:2.3.9:test (test) @ munit2-maven39-app ---',
+  '[WARNING] There was an error while creating an Aether service',
+  'java.lang.NullPointerException: modelCacheFactory cannot be null',
+  '    at java.util.Objects.requireNonNull (Objects.java:246)',
+  '    at org.apache.maven.repository.internal.DefaultArtifactDescriptorReader.setModelCacheFactory (DefaultArtifactDescriptorReader.java:132)',
+  '    at org.mule.maven.client.internal.AetherRepositoryState.createRepositorySystem (AetherRepositoryState.java:234)',
+  '[WARNING] There was an error while creating an Aether service',
+  'java.lang.NullPointerException: artifact descriptor reader cannot be null',
+  '[INFO] BUILD FAILURE',
+  '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.3.9:test (test) on project munit2-maven39-app: Fail to create application structure: NullPointerException -> [Help 1]',
+].join('\n');
+
+test('classifyMavenFailure: MUnit 2.x on Maven 3.9 (modelCacheFactory NPE) is munit-maven-incompat, naming the version and the remedy', () => {
+  const r = classifyMavenFailure(MUNIT2_MAVEN39_LOG);
+  assert.equal(r.kind, 'munit-maven-incompat');
+  assert.equal(r.repoId, null);
+  assert.equal(r.url, null);
+  assert.equal(r.artifact, null);
+  assert.match(r.hint, /munit-maven-plugin 2\.3\.9/);
+  assert.match(r.hint, /modelCacheFactory cannot be null/);
+  assert.match(r.hint, /MUnit 3\.x/);
+  assert.match(r.hint, /-DskipTests/);
+});
+
+test('classifyMavenFailure: the MUnit 2.x incompatibility with CRLF line endings is still found', () => {
+  assert.equal(classifyMavenFailure(MUNIT2_MAVEN39_LOG.split('\n').join('\r\n')).kind, 'munit-maven-incompat');
+});
+
+test('classifyMavenFailure: an ordinary MUnit 3.x test failure is none', () => {
+  assert.equal(classifyMavenFailure([
+    '[INFO] MUnit Run Summary - Product: MULE_EE, Version: 4.9.22',
+    '[INFO]  >> tier-test-suite.xml test result: Tests: 1, Errors: 0, Failures: 1, Skipped: 0',
+    '[INFO] BUILD FAILURE',
+    '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:3.7.6:test (test) on project p: There are test failures',
+  ].join('\n')).kind, 'none');
+});
+
+test('classifyMavenFailure: an ordinary MUnit 2.x test failure (no modelCacheFactory NPE) is none', () => {
+  assert.equal(classifyMavenFailure([
+    '[INFO] BUILD FAILURE',
+    '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.3.9:test (test) on project p: There are test failures',
+  ].join('\n')).kind, 'none');
+});
+
+test('classifyMavenFailure: the modelCacheFactory text only on [INFO] / [DEBUG] lines is none', () => {
+  assert.equal(classifyMavenFailure([
+    '[INFO] java.lang.NullPointerException: modelCacheFactory cannot be null',
+    '[DEBUG] java.lang.NullPointerException: modelCacheFactory cannot be null',
+    '[INFO] BUILD FAILURE',
+    '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.3.9:test (test) on project p: Fail to create application structure: NullPointerException -> [Help 1]',
+  ].join('\n')).kind, 'none');
+});
+
+test('classifyMavenFailure: the modelCacheFactory NPE from a plugin that is not MUnit 2.x (mule-maven-plugin 3.8, MUnit 3.x) is none', () => {
+  // Swapping MUnit would not fix these, so they must not be routed to the MUnit remedy.
+  assert.equal(classifyMavenFailure([
+    '[WARNING] There was an error while creating an Aether service',
+    'java.lang.NullPointerException: modelCacheFactory cannot be null',
+    '[ERROR] Failed to execute goal org.mule.tools.maven:mule-maven-plugin:3.8.7:package (default-package) on project p: Fail to create application structure',
+  ].join('\n')).kind, 'none');
+  assert.equal(classifyMavenFailure([
+    'java.lang.NullPointerException: modelCacheFactory cannot be null',
+    '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:3.7.6:test (test) on project p: Build Failed',
+  ].join('\n')).kind, 'none');
+});
+
+test('classifyMavenFailure: a credential failure wins over the MUnit 2.x incompatibility in the same log', () => {
+  const r = classifyMavenFailure([
+    MUNIT2_MAVEN39_LOG,
+    '[ERROR] Could not transfer artifact a:b:pom:1 from/to anypoint-exchange-v3 (https://maven.anypoint.mulesoft.com/api/v3/maven): status code: 401, reason phrase: Unauthorized (401)',
+  ].join('\n'));
+  assert.equal(r.kind, 'exchange-auth');
+});
+
 // --- detectCredentialKind / findDuplicateServerIds ---------------------------
 
 test('detectCredentialKind is null with no CLI session and no acb_settings.xml', () => {

@@ -11,13 +11,14 @@
 // CLI v4, DX plugin, and local Maven in the supported range. Validation-only;
 // never prompts or mutates.
 //
-// Maven pre-req: the upgrade toolchain requires Maven 3.9.x — the line that MMP
-// 4.x and MUnit require (see SKILL.md Step 11). The baseline build (Step 3c) runs
-// on a 4.x MMP (bumping the app's current 3.x for the build only), so a 3.9.x
-// Maven is needed throughout. We gate on the 3.9 MINOR (major 3, minor 9, any
-// patch) rather than a closed patch range: MMP/MUnit release notes currently
-// validate 3.9.0–3.9.15, but patches are backward-compatible, so accepting any
-// 3.9.x avoids falsely rejecting a newer patch (e.g. 3.9.16) the moment it ships.
+// Maven pre-req: the upgrade toolchain requires Maven 3.9.x or 3.10.x — the
+// lines that MMP 4.x and MUnit support (see SKILL.md Step 11). The baseline
+// build (Step 3c) runs on a 4.x MMP (bumping the app's current 3.x for the build
+// only), so a supported Maven is needed throughout. We gate on the MINOR (major
+// 3, minor 9 or 10, any patch) rather than a closed patch range: MMP 4.10.5 /
+// MUnit 3.7.7 release notes validate 3.9.0–3.10.0, but patches are
+// backward-compatible, so accepting any 3.9.x / 3.10.x avoids falsely rejecting
+// a newer patch the moment it ships. Maven 4.x is not supported.
 // Maven is a standard developer toolchain, treated as a pre-req like the CLI/DX
 // plugin: we detect and instruct, never download or auto-install.
 //
@@ -36,12 +37,6 @@
 //   immediate parent only (retained for backward compatibility). `ok` is true when
 //   errors[] is empty. Exit code: 1 when errors[] is non-empty.
 
-// Required Maven line (major 3, minor 9, any patch). See header note. The label
-// is derived from these so user-facing messages never hardcode the version.
-const MAVEN_REQUIRED_MAJOR = 3;
-const MAVEN_REQUIRED_MINOR = 9;
-const MAVEN_REQUIRED_LABEL = `${MAVEN_REQUIRED_MAJOR}.${MAVEN_REQUIRED_MINOR}.x`;
-
 // Required DX Mule plugin floor (JDK-download, describe-connector auth and
 // describe-connector on runtimes released from 2026-10-07 — see lib/anypoint.mjs
 // for the three reasons). Detect-and-instruct:
@@ -58,6 +53,8 @@ import { dirname, resolve, join } from "node:path";
 import { readPomProject, child, findParentPomPath } from "./_pom_utils.mjs";
 import { checkReleasesRepo, RELEASES_REPO_URL } from "../lib/releases-repo.mjs";
 import { detectCredentialKind, duplicateServerIdsIn } from "../lib/maven-settings.mjs";
+// Required Maven line (3.9.x or 3.10.x, any patch). See header note.
+import { MAVEN_REQUIRED_LABEL, parseMavenVersion, isMavenOnRequiredLine } from "../lib/maven-version.mjs";
 
 // Don't crash if a downstream consumer (e.g. `head`) closes stdout early.
 process.stdout.on("error", (e) => { if (e.code === "EPIPE") process.exit(0); });
@@ -77,24 +74,6 @@ function tryExec(cmd, args) {
   if (r.error) return { ok: false, out: "", error: r.error.message };
   const combined = `${r.stdout || ""}${r.stderr || ""}`.trim();
   return { ok: r.status === 0, out: combined };
-}
-
-// Parse "Apache Maven 3.9.6 (...)" from `mvn -v`. Returns { major, minor, patch,
-// version } or null.
-function parseMavenVersion(out) {
-  const m = /Apache Maven\s+(\d+)\.(\d+)(?:\.(\d+))?/i.exec(out);
-  if (!m) return null;
-  return {
-    major: Number(m[1]),
-    minor: Number(m[2]),
-    patch: m[3] ? Number(m[3]) : 0,
-    version: `${m[1]}.${m[2]}${m[3] ? "." + m[3] : ""}`,
-  };
-}
-
-// True when the parsed Maven version is on the required 3.9.x line (any patch).
-function isMavenOnRequiredLine(v) {
-  return v.major === MAVEN_REQUIRED_MAJOR && v.minor === MAVEN_REQUIRED_MINOR;
 }
 
 function main() {
@@ -297,7 +276,7 @@ function main() {
     );
   }
 
-  // Local Maven on the required 3.9.x line. Detect-and-instruct only —
+  // Local Maven on a supported line (3.9.x or 3.10.x). Detect-and-instruct only —
   // never download or auto-install (Maven is a standard toolchain pre-req).
   const mvn = tryExec("mvn", ["-v"]);
   const parsedMvn = mvn.ok ? parseMavenVersion(mvn.out) : null;

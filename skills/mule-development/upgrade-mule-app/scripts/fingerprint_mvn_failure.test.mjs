@@ -120,6 +120,22 @@ test('an auth failure is not compared and not recorded', () => {
   });
 });
 
+test('munit-maven-incompat (MUnit 2.x on Maven 3.9) is not labelled auth: it is fingerprinted like any failure', () => {
+  const munit2 = [
+    '[WARNING] There was an error while creating an Aether service',
+    'java.lang.NullPointerException: modelCacheFactory cannot be null',
+    '[ERROR] Failed to execute goal com.mulesoft.munit.tools:munit-maven-plugin:2.3.9:test (test) on project app: Fail to create application structure: NullPointerException -> [Help 1]',
+    '',
+  ].join('\n');
+  withDir((dir) => {
+    const first = check(dir, 'build-1.log', munit2);
+    assert.equal(first.kind, 'generic');
+    assert.equal(first.verdict, 'new');
+    assert.ok(existsSync(join(dir, 'fingerprints.jsonl')));
+    assert.equal(check(dir, 'build-2.log', munit2).verdict, 'repeat');
+  });
+});
+
 test('other failures fall back to the normalised [ERROR] lines', () => {
   const compile = (n) => `[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.14.1:compile (default-compile) on project app: Compilation failure\n[ERROR] /src/main/java/Foo.java:[${n},5] cannot find symbol\n[ERROR] -> [Help 1]\n`;
   withDir((dir) => {

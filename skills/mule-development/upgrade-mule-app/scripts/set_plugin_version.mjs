@@ -10,7 +10,7 @@
 // in pom.xml, in place. Use this when the mule-maven-plugin version is hardcoded
 // (e.g. <version>3.4.0</version>) rather than a ${property}: the -D command-line
 // override cannot change a literal, so the element must be edited to make the
-// baseline build run on a Maven-3.9-compatible MMP.
+// baseline build run on a Maven-3.9+-compatible MMP.
 //
 // Matches the plugin block by artifactId (+ groupId when the block declares one),
 // so POMs with multiple plugin blocks (build/plugins + pluginManagement) are safe

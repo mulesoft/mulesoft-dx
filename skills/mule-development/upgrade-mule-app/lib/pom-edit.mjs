@@ -137,38 +137,57 @@ export function replaceElement(text, tag, newValue) {
  * @param {string} text
  * @param {string} tag
  * @param {string} value
- * @returns {{text:string, inserted:boolean}}
+ * @param {{topLevelOnly?: boolean}} [opts] Only the project-level `<properties>`
+ *   (never a profile's); created when absent.
+ * @returns {{text:string, inserted:boolean, reason?:'exists'|'no-anchor'}}
  */
-export function insertProperty(text, tag, value) {
+export function insertProperty(text, tag, value, { topLevelOnly = false } = {}) {
   // dotall via [\s\S] since JS regex has no DOTALL flag pre-ES2018 in the
   // portable-safe subset.
   // Target the first BUILD/PROFILE <properties> — never a plugin's own
   // <properties> (e.g. mule-maven-plugin > cloudHubDeployment > <properties>),
-  // which holds deployment key/values, not project properties.
+  // which holds deployment key/values, not project properties. With
+  // `topLevelOnly`, profile <properties> are skipped too: a property that must
+  // apply whichever profiles are active has to live in the project's own block.
+  // Matched on the comment-masked text (same length, offsets line up): a
+  // commented-out <properties>, </properties> or property is never taken as live
+  // — inserting into a commented block would silently ship an un-upgraded POM.
+  const live = _maskComments(text);
   const pluginProps = _pluginPropertiesRanges(text);
-  const comments = _commentRanges(text);
+  const profiles = topLevelOnly ? _profilesRanges(text) : [];
+  const skip = (i) => _inComment(i, pluginProps) || _inComment(i, profiles);
   let m = null;
-  for (const mm of text.matchAll(/(<properties>)([\s\S]*?)(<\/properties>)/g)) {
-    // Skip plugin/deployment props AND commented-out blocks — inserting into a
-    // commented <properties> would silently ship an un-upgraded POM.
-    if (_inComment(mm.index, pluginProps) || _inComment(mm.index, comments)) continue;
+  for (const mm of live.matchAll(/(<properties\s*>)([\s\S]*?)(<\/properties\s*>)/g)) {
+    if (skip(mm.index)) continue; // plugin/deployment props (and profiles, with topLevelOnly)
     m = mm; break;
+  }
+  if (!m) {
+    // An empty self-closing <properties/> is the block: expand it rather than
+    // create a second <properties>, which Maven rejects.
+    const sc = [...live.matchAll(/<properties\s*\/>/g)].find((x) => !skip(x.index));
+    if (sc) {
+      const indM = text.slice(0, sc.index).match(/(?:^|\n)([ \t]*)$/);
+      const ind = indM ? indM[1] : '';
+      const block = `<properties>\n${ind}  <${tag}>${value}</${tag}>\n${ind}</properties>`;
+      return { text: text.slice(0, sc.index) + block + text.slice(sc.index + sc[0].length), inserted: true };
+    }
   }
   if (!m) {
     // No <properties> block — create one (after </modelVersion>, else after the
     // <project> open tag) so the property has a home. Without this, an app that
     // needs a compiler level but declares no properties would get none at all.
     const anchor = text.match(/<\/modelVersion>/) || text.match(/<project\b[^>]*>/);
-    if (!anchor) return { text, inserted: false };
+    if (!anchor) return { text, inserted: false, reason: 'no-anchor' };
     const idx = anchor.index + anchor[0].length;
     const indM = text.slice(idx).match(/\n([ \t]+)\S/);
     const ind = indM ? indM[1] : '  ';
     const block = `\n${ind}<properties>\n${ind}  <${tag}>${value}</${tag}>\n${ind}</properties>`;
     return { text: text.slice(0, idx) + block + text.slice(idx), inserted: true };
   }
-  const body = m[2];
+  const start = m.index + m[1].length;
+  const body = text.slice(start, start + m[2].length); // original text, comments kept
   const tagRe = new RegExp(`<${_escapeRegExp(tag)}>`);
-  if (tagRe.test(body)) return { text, inserted: false };
+  if (tagRe.test(m[2])) return { text, inserted: false, reason: 'exists' };
   const indentMatch = body.match(/\n([ \t]+)</);
   const indent = indentMatch ? indentMatch[1] : '    ';
   // Preserve the closing tag's ORIGINAL indentation (the whitespace that sat
@@ -177,7 +196,6 @@ export function insertProperty(text, tag, value) {
   const closeIndentMatch = body.match(/\n([ \t]*)$/);
   const trailingIndent = closeIndentMatch ? closeIndentMatch[1] : '';
   const newBody = `${body.replace(/\s+$/, '')}\n${indent}<${tag}>${value}</${tag}>\n${trailingIndent}`;
-  const start = m.index + m[1].length;
   const end = start + body.length;
   const newText = text.slice(0, start) + newBody + text.slice(end);
   return { text: newText, inserted: true };
@@ -221,9 +239,23 @@ function _pluginPropertiesRanges(text) {
   const ranges = [];
   for (const b of _findPluginBlocks(text)) {
     const base = b.start + '<plugin>'.length;
-    for (const m of b.inner.matchAll(/<properties>[\s\S]*?<\/properties>/g)) {
+    for (const m of b.inner.matchAll(/<properties\s*(?:>[\s\S]*?<\/properties\s*>|\/>)/g)) {
       ranges.push([base + m.index, base + m.index + m[0].length]);
     }
+  }
+  return ranges;
+}
+
+/**
+ * Byte ranges of every live `<profiles>…</profiles>` block. Matched on the
+ * comment-masked text (same length, so offsets line up), so a `<profiles>` or
+ * `</profiles>` inside a comment neither opens nor closes a range.
+ */
+function _profilesRanges(text) {
+  const live = _maskComments(text);
+  const ranges = [];
+  for (const m of live.matchAll(/<profiles(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/profiles\s*>/g)) {
+    ranges.push([m.index, m.index + m[0].length]);
   }
   return ranges;
 }
@@ -1061,6 +1093,42 @@ const RUNTIME_VERSION_KIND = Object.freeze({
   UNRECOGNIZED: 'unrecognized',
   ABSENT: 'absent',
 });
+
+/**
+ * Declare each of `names` in the pom's own `<properties>` as `value`, when the pom
+ * does not already declare it. Used when a version `${prop}` is declared in a shared
+ * ANCESTOR pom: the child's declaration wins (Maven nearest-wins, resolved against the
+ * effective model), so the version can be switched without editing the shared ancestor
+ * (the same child-override Step 14 relies on for `<app.runtime>`). A name the pom
+ * already declares is left alone — its own writer owns it.
+ *
+ * @param {string} pomPath
+ * @param {string[]} names Property names to declare.
+ * @param {string} value
+ * @param {Array<object>} log Mutated with a status entry per name.
+ */
+export function insertPropertyOverrides(pomPath, names, value, log) {
+  if (!existsSync(pomPath)) {
+    log.push({ file: pomPath, status: 'error', reason: 'pom.xml not found' });
+    return;
+  }
+  let text = _read(pomPath);
+  const original = text;
+  for (const name of names) {
+    // Project-level <properties> only: an override inside a profile would apply
+    // only while that profile is active, leaving the ancestor's value in effect.
+    const r = insertProperty(text, name, value, { topLevelOnly: true });
+    if (r.inserted) {
+      text = r.text;
+      log.push({ file: pomPath, status: 'inserted', property: name, to: value });
+    } else if (r.reason === 'exists') {
+      log.push({ file: pomPath, status: 'no-op', property: name, reason: 'already declared in this pom\'s <properties>' });
+    } else {
+      log.push({ file: pomPath, status: 'error', property: name, reason: 'no <project> element to add a <properties> override to' });
+    }
+  }
+  if (text !== original) _write(pomPath, text);
+}
 
 /**
  * Pin the munit-maven-plugin's embedded test runtime to the target runtime.

@@ -1518,6 +1518,7 @@ Use metadata from `describe-connector` to ensure operations, configs, and attrib
 
 Bounded recovery loop with a **5-retry** cap. `mvn clean package -DskipTests` BUILD SUCCESS is packaging-only — it validates that (a) XSDs parse, (b) DataWeave compiles, (c) the `.jar` packages. It does NOT execute any flow, hit any external system, or run MUnit. Step 17 (`mvn test`) is the real runtime gate.
 
+- Create the log directory once, before the first attempt: `mkdir -p tmp/mvn-failures` — nothing else creates it, and a `tee` into a missing directory writes no log and makes the step exit non-zero even on `BUILD SUCCESS`. Steps 17 and 18 log there too.
 - Refresh the Exchange session credential first (each `Bash` call is a fresh shell, so this is re-run every retry too): `MVN_SETTINGS=$(node scripts/write_maven_settings.mjs | jq -r '.path // empty')`
 - Run `JAVA_HOME=$(jq -r .javaHome tmp/resolve-jdk-<target-java>.json) mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} -Daether.connector.requestTimeout=120000 -Daether.connector.connectTimeout=30000 -Daether.transport.http.requestTimeout=120000 -Daether.transport.http.connectTimeout=30000 clean package -DskipTests 2>&1 | tee tmp/mvn-failures/build-<attempt>.log` — set `JAVA_HOME` inline to the target JDK (each `Bash` call is a fresh shell; an earlier `export` does not carry over). Immediately after, run `node scripts/cleanup_maven_settings.mjs "$MVN_SETTINGS"` to remove the temp credential file.
 - If BUILD SUCCESS → advance to Step 17.
@@ -1728,6 +1729,7 @@ A non-zero exit means a precondition does not hold (e.g. an original was modifie
 **Confirm with a re-build.** The script's check is a *static* verify (it re-resolves the chain and checks the originals' hashes), not a compile. Since every other mutating step ends in a build gate, close this one too — re-run the build once, pinned to the target JDK exactly as in Step 16, and require `BUILD SUCCESS` before cleanup:
 
 ```bash
+mkdir -p tmp/mvn-failures
 MVN_SETTINGS=$(node scripts/write_maven_settings.mjs | jq -r '.path // empty')
 JAVA_HOME=$(jq -r .javaHome tmp/resolve-jdk-<target-java>.json) mvn ${MVN_SETTINGS:+-s} ${MVN_SETTINGS:+"$MVN_SETTINGS"} -Daether.connector.requestTimeout=120000 -Daether.connector.connectTimeout=30000 -Daether.transport.http.requestTimeout=120000 -Daether.transport.http.connectTimeout=30000 clean package 2>&1 | tee tmp/mvn-failures/confirm-build.log
 node scripts/cleanup_maven_settings.mjs "$MVN_SETTINGS"

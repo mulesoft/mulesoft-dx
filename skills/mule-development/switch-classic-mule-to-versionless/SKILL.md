@@ -80,7 +80,7 @@ switchability** — it runs the switch validator (the sibling
 anything. The gate is **enforced by the script itself**: `switch_to_versionless.mjs`
 runs the sibling `validate.sh` before planning or writing, and exits `3` (blocked) or `1`
 (validator could not run) with nothing written. The result is in the printed result's `validation.status`
-(`passed` / `blocked` / `failed`, or `already-versionless` when the pom is already switched — the run then stops, writes nothing and runs no gate; if the pom has uncommented mule-plugin dependencies, a warning lists them) and in the headline `result`. **There is no override — the switch is never
+(`passed` / `blocked` / `failed`, or `already-versionless` when the pom is already switched — `validate.sh` runs but only reports `ALREADY VERSIONLESS` (no findings, no report), so the run stops there and writes nothing; if the pom has uncommented mule-plugin dependencies that may be new connectors, a warning lists them) and in the headline `result`. **There is no override — the switch is never
 performed without the validator running first.** The validator jar writes its own **validation report**
 (`target/<projectDir>-versionless-validation-report.json`, git-ignored), which holds the connectors, components, feature
 flags and findings. The switch script writes a separate **switch report**
@@ -418,7 +418,7 @@ Confirm the result against the tree the switch wrote. In the default mode that i
   **Windows:** that build skill does not support Windows (no `windows-amd64` build tools are
   published). Do not attempt it there; tell the user the switch succeeded and that the jar must be
   built on macOS/Linux or in WSL. The same applies when its prerequisites are missing (the
-  `mule-maven-plugin` 4.11.0 release, the VPN for the build tools).
+  `mule-maven-plugin` 4.11.0 release, network access to public Nexus and Anypoint Exchange).
 
   The jar lands at `<outDir>/target/*-mule-application-versionless.jar`. Per **skill
   build-run-versionless-app** (Rule 4), deploy it **in-tree** from that `target/`

@@ -336,7 +336,7 @@ Rule 4). Do **not** copy it to `/tmp` first:
 ```bash
 JAR="$(ls <project-dir>/target/*-mule-application-versionless.jar)"
 <skill-dir>/scripts/deploy-run.sh deploy "$JAR"
-# → {"name":"…-mule-application-versionless","flow_count":1,"routes":["/…-mule-application-versionless/flowtotestpayload"],"status":"deployed"}
+# → {"name":"…-mule-application-versionless","flow_count":1,"routes":["/test"],"status":"deployed"}
 ```
 
 The app name defaults to the jar's file stem, so an in-tree deploy yields a long name

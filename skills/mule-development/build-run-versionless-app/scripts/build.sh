@@ -90,6 +90,7 @@ echo "    connectors:      ${CONNECTOR_REPOSITORY_URL} (${CONNECTOR_VERSION_STRA
 
 # Keep a copy of the Maven log (outside target/, which `clean` wipes) to check that the switch gate ran.
 BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/versionless-build.XXXXXX")"
+trap 'rm -f "${BUILD_LOG}"' EXIT
 ( cd "${PROJECT_DIR}" && mvn clean package ${SETTINGS_ARG[@]+"${SETTINGS_ARG[@]}"} \
     -DmuleAstBinary="${MAST}" \
     ${VALIDATOR_ARGS[@]+"${VALIDATOR_ARGS[@]}"} \

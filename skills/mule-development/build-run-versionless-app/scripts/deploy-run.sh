@@ -92,6 +92,10 @@ case "${cmd}" in
       # Wait for it to exit (shutdown flushes telemetry for a few seconds) so a following
       # `start` does not hit "Address already in use".
       for _ in $(seq 1 60); do kill -0 "${pid}" 2>/dev/null || break; sleep 0.25; done
+      if kill -0 "${pid}" 2>/dev/null; then
+        echo "WARNING: mule-server (pid ${pid}) is still running after 15s; pidfile kept. Re-run stop, or kill ${pid}." >&2
+        exit 1
+      fi
       rm -f "${PIDFILE}"; echo "stopped."
     else
       echo "no pidfile; nothing to stop."
@@ -109,7 +113,7 @@ case "${cmd}" in
   run)
     app="${1:?usage: run <app> <path> [body]}"
     route="${2:?usage: run <app> <path> [body]}"
-    body="${3:-\{\}}"
+    body="${3:-{\}}"   # literal {} (a \{ here would keep the backslash)
     route="/${route#/}"
     curl -fsS -XPOST "http://127.0.0.1:${APP_PORT}${route}" \
       -H "x-muleversionless-appname: ${app}" \

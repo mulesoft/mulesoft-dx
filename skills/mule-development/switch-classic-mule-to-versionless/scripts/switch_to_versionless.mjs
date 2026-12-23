@@ -61,8 +61,9 @@
 //
 // Output: a JSON result printed on stdout and saved as the switch report (see above). Keys: result,
 // generatedAt, mode, projectDir, outputDir, validation {summary, status, verdict, blockerCount, validatedAt,
-// validatorReport}, manifest {connectors, added}, switchReport; and, only when non-empty: manifestExclusion,
-// needsReview, pomChanges, warnings. Connectors, components, flags and findings stay in the validator's own
+// validatorReport}, manifest {connectors, added}, switchReport (switched runs only); and, only when present or
+// non-empty: manifestExclusion, runtimeProvidedSource, skipped, needsReview, xmlPrefixes (with
+// needsReview.unusedConnectors), pomChanges, warnings, manifestPreview (--dry-run). Connectors, components, flags and findings stay in the validator's own
 // report, at `validation.validatorReport`.
 // Manifest connectors are written as { "groupId": "org.mule.versionless.connectors",
 // "artifactId": "<maven-artifactId>" } — the artifactId is the connector's Maven
@@ -209,7 +210,7 @@ function summarizeValidation(raw, status, validatorReport) {
   return {
     status,                                   // passed | blocked | failed | already-versionless
     verdict: raw?.verdicts?.strict ?? null,   // SWITCHABLE | NOT_SWITCHABLE (strict profile)
-    blockerCount: raw?.blockerCount ?? findings.filter((f) => f.severity === "BLOCK").length,
+    blockerCount: raw ? (raw.blockerCount ?? findings.filter((f) => f.severity === "BLOCK").length) : null,  // null: no report to count from
     validatedAt: raw?.startedAt ?? null,      // the validator run's own timestamp
     validatorReport: raw ? validatorReport : null,
   };
@@ -218,9 +219,11 @@ function summarizeValidation(raw, status, validatorReport) {
 // One-line human summary of the validation gate for the switch report's `validation` section.
 function validationSummary(v) {
   switch (v.status) {
-    case "passed": return `Validation passed: ${v.blockerCount} blocker(s), app is switchable.`;
+    case "passed": return `Validation passed: ${v.blockerCount ?? 0} blocker(s), app is switchable.`;
     case "already-versionless": return "Validation skipped: the pom is already versionless.";
-    case "blocked": return `Validation blocked: ${v.blockerCount} blocker(s); nothing was switched.`;
+    case "blocked": return v.blockerCount == null
+      ? "Validation blocked (no validator report, blocker count unknown); nothing was switched."
+      : `Validation blocked: ${v.blockerCount} blocker(s); nothing was switched.`;
     default: return "Validation could not run; nothing was switched.";
   }
 }
@@ -650,7 +653,9 @@ function main() {
       const blocked = code === 3;
       report.validation = summarizeValidation(raw, blocked ? "blocked" : "failed", rawPath);
       report.warnings.push(blocked
-        ? `NOT SWITCHABLE: the validator reports ${report.validation.blockerCount} blocker(s) (findings are in the validator report at validation.validatorReport). Nothing was written. Fix the app, then re-run.`
+        ? (raw
+          ? `NOT SWITCHABLE: the validator reports ${report.validation.blockerCount} blocker(s) (findings are in the validator report at validation.validatorReport). Nothing was written. Fix the app, then re-run.`
+          : `NOT SWITCHABLE: the validator exited 3 (blockers) but wrote no report at ${rawPath}, so the blocker count is unknown. Nothing was written. Run the validate skill to see the findings, fix the app, then re-run.`)
         : `Switchability could not be verified (validator exit ${code}). Nothing was written. ${String(r.stderr || r.stdout || "").trim().split("\n").slice(-3).join(" | ")} Fix the environment (e.g. install JDK 17+ or restore network access to the public Nexus), then re-run.`);
       emit(report, blocked ? "not-switchable" : "validator-failed", blocked ? 3 : 1);
     }
@@ -663,9 +668,15 @@ function main() {
     // The validator gate does not run on a versionless pom, so planning or editing here would change
     // files with no gate. Stop: this run writes nothing. A connector added since the switch would
     // otherwise be manifested and commented out of the pom unvalidated.
-    const added = collectPluginDeps(childProject, childProps, "child").filter((d) => d.scope !== "test");
-    if (added.length) {
-      report.warnings.push(`The pom is already versionless but declares ${added.length} uncommented mule-plugin dependenc${added.length === 1 ? "y" : "ies"} (${added.map((d) => `${d.groupId}:${d.artifactId}`).join(", ")}). Nothing was written: the switch gate does not run on a versionless pom. Add them to project-manifest.json by hand and remove them from the pom, or restore the classic pom and re-run the switch.`);
+    // A Mule app/domain packaged as a mule-plugin is left in the pom by design, so it is not "added".
+    // A dep whose packaging cannot be read may also be one the switch left in place (unknownPackaging).
+    const candidates = collectPluginDeps(childProject, childProps, "child")
+      .filter((d) => d.scope !== "test")
+      .map((d) => ({ d, kind: classifyDependency(d) }))
+      .filter(({ kind }) => kind !== "application" && kind !== "domain");
+    if (candidates.length) {
+      const list = candidates.map(({ d, kind }) => `${d.groupId}:${d.artifactId}${kind === "unknown" ? " (packaging unknown: may be one the switch left in place)" : ""}`);
+      report.warnings.push(`The pom is already versionless but declares ${list.length} uncommented mule-plugin dependenc${list.length === 1 ? "y" : "ies"} that may be new connectors (${list.join(", ")}). Nothing was written: the switch does not re-gate a versionless pom. For a new connector, add it to project-manifest.json by hand and remove it from the pom, or restore the classic pom and re-run the switch.`);
     }
     emit(report, "already-versionless", 0);
   }

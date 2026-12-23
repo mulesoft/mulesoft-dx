@@ -125,8 +125,10 @@ else:
     else:
         field = {('bedrock-agent', 'list-agents'): 'agentSummaries',
                  ('bedrock-agentcore-control', 'list-agent-runtimes'): 'agentRuntimes',
-                 ('apigateway', 'get-rest-apis'): 'items'}[tuple(operation)]
-        result = {field: [] if os.environ['TEST_AWS_SCENARIO'] == 'empty-resources' else [{'name': 'fixture'}]}
+                 ('apigateway', 'get-rest-apis'): 'items',
+                 ('apigatewayv2', 'get-apis'): 'Items'}[tuple(operation)]
+        item = {'name': 'fixture', 'ProtocolType': 'HTTP'}
+        result = {field: [] if os.environ['TEST_AWS_SCENARIO'] == 'empty-resources' else [item]}
 print(json.dumps(result))
 ''')
     aws.chmod(0o755)
@@ -168,10 +170,12 @@ print(json.dumps(result))
             ['sts', 'get-caller-identity'], ['bedrock-agent', 'list-agents'],
             ['bedrock-agentcore-control', 'list-agent-runtimes'],
             ['bedrock-agentcore-control', 'list-agent-runtimes'], ['apigateway', 'get-rest-apis'],
+            ['apigatewayv2', 'get-apis'],
         ]
         assert all(call['key'] == 'test-spoke-key' for call in calls[2:])
         for scanner in ('bedrock', 'agentcore', 'agentcore-mcp', 'api-gateway'):
             assert scanner + ': 1 resources;' in result.stdout
+        assert 'api-gateway-http: 1 resources;' in result.stdout
         assert 'Role-chain and list-API validation passed.' in result.stdout
     assert 'fake-hub-secret' not in result.stdout + result.stderr
     assert 'fake-spoke-token' not in result.stdout + result.stderr

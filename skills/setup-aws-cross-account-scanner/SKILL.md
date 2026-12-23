@@ -3,7 +3,7 @@ name: setup-aws-cross-account-scanner
 description: >-
   Set up AWS IAM hub and spoke roles for MuleSoft cross-account scanning of
   Bedrock agents, AgentCore agents, AgentCore Runtime MCP servers, and API Gateway
-  REST APIs. TRIGGER when: the user asks to set up AWS hub/spoke scanning roles,
+  REST and HTTP APIs. TRIGGER when: the user asks to set up AWS hub/spoke scanning roles,
   deploy scanner CloudFormation stacks or StackSets, enable Organizations
   discovery or automatic spoke enrollment, validate AWS role access, or tear down
   this AWS setup. DO NOT TRIGGER when: the user only wants to create or configure
@@ -30,7 +30,7 @@ connection access several AWS accounts and regions through IAM roles:
 This skill provisions those roles with the bundled Python CLI and CloudFormation
 templates. The four scanner selections are `bedrock`, `agentcore`,
 `agentcore-mcp`, and `api-gateway`. AgentCore MCP means **MCP servers hosted on
-AgentCore Runtime**, not AgentCore Gateway. API Gateway means REST APIs.
+AgentCore Runtime**, not AgentCore Gateway. API Gateway means REST APIs and HTTP (v2) APIs.
 
 Use the existing scripts rather than reconstructing IAM policies or generating
 replacement provisioning code. Read [the setup guide](https://dev-portal.mulesoft.com/skills/setup-aws-cross-account-scanner/references/setup-guide.md)

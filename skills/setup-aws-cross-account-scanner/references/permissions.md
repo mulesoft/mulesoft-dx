@@ -60,9 +60,9 @@ scopes where AWS supports them.
 - `bedrock-agentcore:ListAgentRuntimeEndpoints`
 - `bedrock-agentcore:InvokeAgentRuntime`
 
-### API Gateway REST APIs
+### API Gateway REST and HTTP APIs
 
-- `apigateway:GET`
+- `apigateway:GET` (covers REST APIs under `/restapis*`, HTTP APIs under `/apis*` including stages and the OpenAPI export, and custom domains under `/domainnames*`)
 - `route53:ListHealthChecks`
 - `wafv2:GetWebACLForResource`
 

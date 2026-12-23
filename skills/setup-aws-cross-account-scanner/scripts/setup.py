@@ -355,8 +355,21 @@ def validate(aws):
                 }[scanner]
                 resources = client.run(*command).get(field, [])
                 print(f"{account} {args.region} {scanner}: {len(resources)} resources; identity={identity['Arn']}")
-                if args.require_nonempty and not resources:
-                    raise AwsError(f"No {scanner} fixtures discovered")
+                empty = [] if resources else [scanner]
+                if scanner == "api-gateway":
+                    # HTTP (v2) APIs use a separate API and IAM path from REST APIs, so check them on their own.
+                    # List before the non-empty check so an empty REST list cannot hide HTTP access errors.
+                    try:
+                        # get-apis also returns WebSocket APIs, which the scanner does not discover.
+                        http_apis = [api for api in client.run("apigatewayv2", "get-apis").get("Items", [])
+                                     if api.get("ProtocolType") == "HTTP"]
+                    except AwsError as error:
+                        raise AwsError(f"api-gateway HTTP API access failed (apigatewayv2 get-apis): {error}")
+                    print(f"{account} {args.region} api-gateway-http: {len(http_apis)} resources; identity={identity['Arn']}")
+                    if not http_apis:
+                        empty.append("api-gateway-http")
+                if args.require_nonempty and empty:
+                    raise AwsError(f"No {' and '.join(empty)} fixtures discovered")
         except AwsError as error:
             failures.append(account)
             print(f"FAILED {account}: {error}", file=sys.stderr)

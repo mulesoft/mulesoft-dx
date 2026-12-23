@@ -22,7 +22,7 @@
 //   attempt 1 also drops the fingerprints of every later attempt (a new run starts over), so
 //   fingerprints left by an earlier run are never compared with this one.
 // Output JSON (stdout): { phase, attempt, kind, signature, occurrence, verdict, summary[], hint }
-//   kind: 'xsd-parse' | 'generic' | 'auth' | 'none'
+//   kind: 'xsd-parse' | 'generic' | 'auth' | 'network-timeout' | 'none'
 //     xsd-parse - the mule-maven-plugin XSD error list (`SAXParseException; lineNumber..`).
 //                 The fingerprint is the failing goal plus every error with its file, line,
 //                 column and message, so any change (fewer errors, a moved line) is progress.
@@ -39,12 +39,17 @@
 //                 attempt number (the retry reuses it, so the chain stays intact); a caller that
 //                 numbers it anyway leaves a gap that restarts the count at 1 (a missed halt,
 //                 never a wrong one).
+//     network-timeout - a dependency download stalled or could not connect (classify_mvn_failure.mjs
+//                 kind network-timeout; summary names the artifact, repository and URL). Treated like
+//                 auth: not recorded and not compared, never a repeat or a halt. It is a network
+//                 problem, not something an edit changes, so it must not spend a fix-attempt retry
+//                 (the skill gives it no attempt number, like an auth failure).
 //     none      - no comparable error text. Recorded, so it breaks a run of repeats.
 //   verdict: 'new'    - first time this failure was seen, or it changed since the last attempt
 //            'repeat' - identical to the previous attempt (2nd occurrence in a row)
 //            'halt'   - identical for 3 attempts in a row: stop and ask the user (xsd-parse in a
 //                       build-N.log only; a munit log never halts)
-//            'none'   - nothing to compare (kind none / auth)
+//            'none'   - nothing to compare (kind none / auth / network-timeout)
 // Exit code is 0 for a readable log, 2 for a usage error or an unreadable file. A failure to
 // save the state file is reported on stderr and does not change the exit code or the output.
 import { createHash } from 'node:crypto';
@@ -196,6 +201,7 @@ const HINTS = {
   new: 'First time this failure was seen, or it changed since the last attempt: fix it as usual.',
   none: 'No comparable error text in this log; only the retry cap limits this loop.',
   auth: 'Credential failure, not a code defect: handle it as Step 16.1 class 0. It is not compared and not recorded.',
+  'network-timeout': 'Network timeout downloading a dependency, not a code defect: edit nothing, spend no fix attempt and take no new attempt number (the one unchanged re-run reuses this one). It is not compared and not recorded.',
 };
 
 function hintFor(verdict, phase, attempt, occurrence) {
@@ -245,13 +251,21 @@ function saveState() {
   }
 }
 
-// Only the credential kinds are 'auth'. The classifier has other non-'none' kinds (e.g.
-// 'munit-maven-incompat', MUnit 2.x on Maven 3.9) that are not credential failures: they
-// are fingerprinted like any other failure instead of being skipped as auth.
-if (AUTH_KINDS.has(classifyMavenFailure(text.replace(ANSI_RE, '')).kind)) {
+// Only the credential kinds are 'auth'. The classifier has other non-'none' kinds that are not
+// credential failures: 'network-timeout' (a stalled or unreachable repository) gets its own kind
+// below; the rest (e.g. 'munit-maven-incompat', MUnit 2.x on Maven 3.9) are fingerprinted like any
+// other failure instead of being skipped as auth.
+const classified = classifyMavenFailure(text.replace(ANSI_RE, ''));
+const skipKind = AUTH_KINDS.has(classified.kind) ? 'auth' : classified.kind === 'network-timeout' ? 'network-timeout' : null;
+if (skipKind) {
   if (existsSync(stateFile)) saveState();
+  // A timeout names what stalled (the classifier only fills artifact/repoId/url for it); auth keeps no summary.
+  const summary = skipKind === 'network-timeout'
+    ? [`${classified.timeoutType} timeout: ${classified.artifact} from ${classified.repoId} (${classified.url})`]
+    : [];
+  const hint = skipKind === 'network-timeout' ? `${HINTS[skipKind]} ${classified.hint}` : HINTS[skipKind];
   process.stdout.write(JSON.stringify({
-    ...base, kind: 'auth', signature: null, occurrence: 0, verdict: 'none', summary: [], hint: HINTS.auth,
+    ...base, kind: skipKind, signature: null, occurrence: 0, verdict: 'none', summary, hint,
   }) + '\n');
   process.exit(0);
 }

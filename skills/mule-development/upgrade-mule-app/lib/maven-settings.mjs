@@ -481,11 +481,12 @@ export function looksLikeAuthFailure(mvnOutput) {
 // repository (an app under test logging a downstream 401, say) says nothing
 // about whose credential failed.
 //
-// Not every unprefixed or `[ERROR]` failure is about credentials. One build-tool
-// incompatibility is common enough on the baseline build (Step 3c) to name, so the skill
-// does not stop with a generic "baseline failed" on it: MUnit 2.x on the required Maven
-// 3.9.x (see MUNIT_MAVEN_INCOMPAT_* below). It is checked AFTER every auth check, so a
-// credential failure that shows up alongside it still wins.
+// Not every unprefixed or `[ERROR]` failure is about credentials. Two others are common enough
+// to name, so the skill does not stop with a generic "build failed" on them: a dependency
+// download that timed out (see TIMEOUT_TRANSFER_RE below), and on the baseline build (Step 3c)
+// MUnit 2.x on the required Maven 3.9.x (see MUNIT_MAVEN_INCOMPAT_* below). The order is
+// auth -> network-timeout -> munit-maven-incompat -> none, so a credential failure that shows
+// up alongside either still wins, and a timeout wins over the MUnit crash.
 const STATUS_RE = /status code:?\s*(401|403)|Return code is:?\s*(401|403)|\b(401|403)\s+(?:Unauthorized|Forbidden)\b/i;
 // `Could not transfer artifact g:a:t:v from/to <id> (<url>): status code: 401 ...`
 const TRANSFER_RE = /Could not transfer (?:artifact|metadata) (\S+) from\/to (\S+) \((https?:\/\/[^)\s]+)\)/i;
@@ -520,6 +521,36 @@ const TERMINAL_EMBEDDED_RE = /Cannot start embedded container|Could not find emb
 const MUNIT_MAVEN_INCOMPAT_NPE_RE = /modelCacheFactory cannot be null/;
 const MUNIT_MAVEN_INCOMPAT_GOAL_RE = /^\[ERROR\].*Failed to execute goal com\.mulesoft\.munit\.tools:munit-maven-plugin:(2\.[\w.-]*):/;
 
+// Network timeouts. A stalled dependency download otherwise hangs on Maven's default request timeout
+// (30 min). Maven 3.9.x (Resolver 1.9) reads `aether.connector.*`; Maven 3.10.x (Resolver 2.x) renamed
+// them to `aether.transport.http.*` and reads only those, so both pairs are passed and each Maven ignores
+// the pair it does not know. Every mvn call of the skill passes these four flags
+// (SKILL.md spells them out in its own mvn commands; node scripts spread MAVEN_NETWORK_TIMEOUT_ARGS).
+// requestTimeout is an IDLE per-read timeout (a slow download that keeps trickling data is never
+// cut off); connectTimeout bounds the TCP connect. Maven does not retry either one. Neither caps the
+// total build duration.
+export const MAVEN_READ_TIMEOUT_MS = 120000;
+export const MAVEN_CONNECT_TIMEOUT_MS = 30000;
+export const MAVEN_NETWORK_TIMEOUT_ARGS = [
+  `-Daether.connector.requestTimeout=${MAVEN_READ_TIMEOUT_MS}`,
+  `-Daether.connector.connectTimeout=${MAVEN_CONNECT_TIMEOUT_MS}`,
+  `-Daether.transport.http.requestTimeout=${MAVEN_READ_TIMEOUT_MS}`,
+  `-Daether.transport.http.connectTimeout=${MAVEN_CONNECT_TIMEOUT_MS}`,
+];
+
+// Maven 3.9.x prints a timed-out transfer as
+//   `Could not transfer artifact <g:a:ext:v> from/to <repoId> (<url>): Read timed out`
+//   `Could not transfer artifact <g:a:ext:v> from/to <repoId> (<url>): Connect to <host>:<port> [/<ip>] failed: Connect timed out`
+// (`Operation timed out` when the OS gives up on the connect first; `Connection timed out` on Linux,
+// where the JDK's ConnectException reads `... failed: Connection timed out`, sometimes with a trailing
+// ` (Connection timed out)`; `connect timed out` in the JDK's own spelling). The same tail ends both the jar and the pom / artifact-descriptor / plugin forms; only
+// the text before `Could not transfer` varies, so it is not matched. Only `[ERROR]` lines (and the
+// embedded-container stack lines, see TERMINAL_EMBEDDED_RE) are read, as for the auth kinds: a
+// `[WARNING] Could not transfer ...` is a transfer Maven recovered from (another repo served the
+// artifact) and must not look like the reason the build failed.
+const TIMEOUT_TRANSFER_RE =
+  /Could not transfer (?:artifact|metadata) (\S+) from\/to (\S+) \((https?:\/\/[^)\s]+)\): (Read timed out|Connect to .*? failed: (?:Connect|Connection|Operation) timed out)/i;
+
 function hostAndPath(url) {
   try {
     const u = new URL(url);
@@ -539,15 +570,23 @@ function repoKind(repoId, url) {
 }
 
 /**
- * Classify a FAILED mvn run's output by whose credential was rejected, or as the
- * MUnit-2.x-on-Maven-3.9 toolchain incompatibility.
+ * Classify a FAILED mvn run's output by whose credential was rejected, as a network timeout
+ * downloading a dependency, or as the MUnit-2.x-on-Maven-3.9 toolchain incompatibility.
  *
  * @param {string} mvnOutput combined stdout+stderr from a failed mvn run.
- * @returns {{kind: 'mulesoft-ee-auth'|'exchange-auth'|'other-repo-auth'|'munit-maven-incompat'|'none',
- *   repoId: string|null, url: string|null, artifact: string|null, hint: string|null}}
+ * @returns {{kind: 'mulesoft-ee-auth'|'exchange-auth'|'other-repo-auth'|'network-timeout'|'munit-maven-incompat'|'none',
+ *   repoId: string|null, url: string|null, artifact: string|null, hint: string|null,
+ *   timeoutType?: 'read'|'connect'}}
  *   `mulesoft-ee-auth` / `other-repo-auth` mean the USER must add credentials for
  *   that repo id to ~/.m2/settings.xml — not a code defect, no retry should be
  *   spent. `exchange-auth` means the Anypoint CLI session expired.
+ *   `network-timeout` means a dependency download hit MAVEN_READ_TIMEOUT_MS of silence
+ *   (`timeoutType: 'read'`) or could not connect within MAVEN_CONNECT_TIMEOUT_MS
+ *   (`timeoutType: 'connect'`) — the network path to that repository, not an app defect and
+ *   not a credential problem; the build is re-run once unchanged and, if it times out again,
+ *   the user checks network/VPN/proxy access (Step 3c stops instead of re-running); no
+ *   fix-attempt retry is spent. `timeoutType` is present only on this kind. Checked AFTER the
+ *   auth kinds (a credential rejection in the same log wins) and BEFORE `munit-maven-incompat`.
  *   `munit-maven-incompat` means munit-maven-plugin 2.x crashed on Maven 3.9.x
  *   (`NullPointerException: modelCacheFactory cannot be null`) — a toolchain
  *   incompatibility, not an app defect and not a credential problem; the remedy is
@@ -578,12 +617,34 @@ export function classifyMavenFailure(mvnOutput) {
   if (errorLines.some((l) => AUTH_FAILURE_RE.test(l))) {
     return { kind: 'exchange-auth', repoId: null, url: null, artifact: null, hint: authHint('exchange-auth') };
   }
-  // Last: after every auth check above.
+  // After every auth check above: a rejected credential is deterministic and only the user can fix
+  // it, whereas a timeout can be transient, so when a log holds both the auth failure is what to
+  // act on first (it would fail the re-run anyway). Before the MUnit check: a download that timed
+  // out means the build never got far enough for the MUnit crash to be the reason it failed.
+  for (const line of [...errorLines, ...stackLines]) {
+    const t = TIMEOUT_TRANSFER_RE.exec(line);
+    if (!t) continue;
+    const [, artifact, repoId, url, what] = t;
+    const timeoutType = /^Read/i.test(what) ? 'read' : 'connect';
+    return { kind: 'network-timeout', timeoutType, artifact, repoId, url, hint: timeoutHint(timeoutType, artifact, repoId, url) };
+  }
+  // Last: after every auth and timeout check above.
   const munitGoal = lines.map((l) => MUNIT_MAVEN_INCOMPAT_GOAL_RE.exec(l)).find(Boolean);
   if (munitGoal && lines.some((l) => !/^\[(?:INFO|DEBUG)\]/.test(l) && MUNIT_MAVEN_INCOMPAT_NPE_RE.test(l))) {
     return { kind: 'munit-maven-incompat', repoId: null, url: null, artifact: null, hint: munitIncompatHint(munitGoal[1]) };
   }
   return { kind: 'none', repoId: null, url: null, artifact: null, hint: null };
+}
+
+function timeoutHint(timeoutType, artifact, repoId, url) {
+  const stalled = timeoutType === 'read'
+    ? `the download stalled (no data received for ${MAVEN_READ_TIMEOUT_MS / 1000} s)`
+    : `Maven could not connect within ${MAVEN_CONNECT_TIMEOUT_MS / 1000} s`;
+  return (
+    `Maven timed out downloading ${artifact} from repository '${repoId}' (${url}): ${stalled}. ` +
+    `This is a network problem reaching that repository, not a defect in the app, not an expired ` +
+    `session, and no code edit fixes it. It needs working network, VPN and proxy access to ${url}.`
+  );
 }
 
 function munitIncompatHint(munitVersion) {

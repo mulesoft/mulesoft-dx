@@ -6,16 +6,26 @@
 //
 // Part of upgrade-mule-app skill.
 //
-// Classify a FAILED mvn run by whose credential was rejected, so Step 16/17 can
-// stop on a credential problem instead of spending a code/test-fix retry on it. Also names
-// the one toolchain incompatibility Step 3c's baseline build hits on its own: MUnit 2.x on
-// the required Maven 3.9.x.
+// Classify a FAILED mvn run so Step 16/17 can stop on a credential or network problem instead
+// of spending a code/test-fix retry on it: whose credential was rejected, or a dependency
+// download that stalled or could not connect (the skill's mvn calls pass
+// the request/connect timeouts under both the Maven 3.9 (aether.connector.*) and Maven 3.10
+// (aether.transport.http.*) names, so a hung download fails in minutes
+// instead of Maven's 30 min default). Also names the one toolchain incompatibility Step 3c's
+// baseline build hits on its own: MUnit 2.x on the required Maven 3.9.x.
 //
 // Usage: node scripts/classify_mvn_failure.mjs <mvn-log-file>
-// Output JSON (stdout): { kind, repoId, url, artifact, hint }
-//   kind: 'mulesoft-ee-auth' | 'exchange-auth' | 'other-repo-auth' | 'munit-maven-incompat' | 'none'
+// Output JSON (stdout): { kind, repoId, url, artifact, hint }   (+ timeoutType on 'network-timeout')
+//   kind: 'mulesoft-ee-auth' | 'exchange-auth' | 'other-repo-auth' | 'network-timeout' | 'munit-maven-incompat' | 'none'
 //     mulesoft-ee-auth / other-repo-auth  the user's own repository credentials are needed
 //     exchange-auth                       the Anypoint CLI session expired
+//     network-timeout                     a dependency download stalled (timeoutType 'read': no data
+//                                         for 120 s) or could not connect (timeoutType 'connect':
+//                                         30 s); artifact / repoId / url name it. Not an app defect,
+//                                         not a credential problem. The hint is a diagnosis
+//                                         only; SKILL.md says what each step does next.
+//                                         A credential rejection in the same log wins (auth kinds
+//                                         come first).
 //     munit-maven-incompat                munit-maven-plugin 2.x crashed on Maven 3.9.x
 //                                         (`NullPointerException: modelCacheFactory cannot be
 //                                         null`) — not an app defect, not a credential problem;

@@ -24,20 +24,17 @@
 //                                       place, not manifested, and reported for manual review.
 //      A connector is written to the manifest only when it is ALSO used in the app's Mule
 //      code (namespace prefix found in src/main/mule). A confirmed connector that is NOT
-//      referenced is dropped from the manifest; a child-pom one is additionally commented
-//      out. The XML prefix is used only to decide usage — it is NOT the value written to the
+//      referenced is dropped from the manifest (its pom dependency is left untouched). The XML prefix is used only to decide usage — it is NOT the value written to the
 //      manifest (that is the Maven artifactId; see step 3).
 //      Runtime-provided modules listed in runtime-provided.json (APIkit, validation, json-logger, ...)
-//      are a special case: their child-pom dependency IS commented out, but they are
-//      NOT written to the manifest — the versionless runtime supplies them itself.
+//      are NOT written to the manifest — the versionless runtime supplies them itself.
 //   3. MERGES the surviving connectors into project-manifest.json next to pom.xml
 //      (creating it if absent), each as { groupId: org.mule.versionless.connectors,
 //      artifactId: <the pom dependency's Maven artifactId> }: existing connector
 //      artifactIds are retained, new ones are appended. A same-named file that is not a
 //      valid manifest is never clobbered.
-//   4. Comments out each newly-migrated connector <dependency> block in the CHILD
-//      pom.xml (parent POMs are never edited). Idempotent: the parser strips
-//      comments, so already-migrated deps are invisible on re-run.
+//   4. Leaves the connector <dependency> blocks in pom.xml untouched (they are NOT commented
+//      out). Re-runs are idempotent because the pom is already versionless after the first.
 //
 // By DEFAULT the switch edits the source tree IN PLACE: the pom.xml is rewritten and
 // project-manifest.json is written next to it. Pass --stage to switch NON-DESTRUCTIVELY
@@ -67,8 +64,7 @@
 // report, at `validation.validatorReport`.
 // Manifest connectors are written as { "groupId": "org.mule.versionless.connectors",
 // "artifactId": "<maven-artifactId>" } — the artifactId is the connector's Maven
-// artifactId from the pom dependency (e.g. "mule-http-connector"), the same coordinate
-// commented out of the pom.
+// artifactId from the pom dependency (e.g. "mule-http-connector").
 //
 // Exit code: 0 on success (including "nothing to migrate"), 1 only on a hard error
 // (no pom.xml, unrecognized existing manifest, manifest/pom write failure).
@@ -100,14 +96,8 @@ const MULE_PLUGIN_CLASSIFIER = "mule-plugin";
 // connector from a non-connector: a Mule application or domain published to Exchange is
 // consumed with <classifier>mule-plugin</classifier>, exactly like a real connector. The
 // authoritative discriminator is the dependency's OWN <packaging> (see classifyDependency):
-// mule-extension = connector; mule-application/mule-domain = not. This set is only a
-// belt-and-braces guard in commentOutDeps(): a <dependency> block that itself carries a
-// mule-domain classifier is never commented out, even if its GA coincides with a migrated
-// connector's.
+// mule-extension = connector; mule-application/mule-domain = not.
 const MULE_DOMAIN_CLASSIFIER = "mule-domain";
-const NON_CONNECTOR_CLASSIFIERS = new Set([
-  MULE_DOMAIN_CLASSIFIER,
-]);
 
 // The dependency's OWN artifact <packaging>, read from its .pom in the local Maven repo,
 // is the authoritative connector discriminator (classifyDependency). A real connector is
@@ -120,7 +110,7 @@ const MANIFEST_VERSION = "1.0.0";
 
 // Every manifest connector is written as { groupId, artifactId }. The artifactId is the
 // connector's Maven artifactId taken verbatim from its pom dependency (e.g.
-// "mule-http-connector") — the same coordinate that gets commented out of the pom. The
+// "mule-http-connector"). The
 // groupId is always this fixed value — the versionless runtime resolves connectors under it.
 const MANIFEST_CONNECTOR_GROUP_ID = "org.mule.versionless.connectors";
 
@@ -157,8 +147,7 @@ const NAME_ALIASES = {
 };
 
 // Runtime-provided modules (APIkit, validation, json-logger, ...): mule-plugin dependencies that
-// must be COMMENTED OUT of the child pom like a migrated connector, but must NOT be written into
-// project-manifest.json — the versionless runtime supplies them itself, so recording them as
+// must NOT be written into project-manifest.json — the versionless runtime supplies them itself, so recording them as
 // manifest connectors would make the runtime try to resolve a connector that isn't one.
 //
 // The list is data, not code: runtime-provided.json, which the validator jar embeds and
@@ -267,7 +256,7 @@ function emit(r, result, code) {
   if (Object.keys(review).length) out.needsReview = review;
   // Needed to reconcile false "unused" drops: compare against the namespaces the app really uses.
   if (review.unusedConnectors && r.xmlPrefixes.length) out.xmlPrefixes = r.xmlPrefixes;
-  const pomChanges = [...r.pomEdits.map((e) => `commented out ${e}`), ...r.pomVersionlessChanges];
+  const pomChanges = [...r.pomVersionlessChanges];
   if (pomChanges.length) out.pomChanges = pomChanges;
   if (r.warnings.length) out.warnings = r.warnings;
   if (r.manifestPreview) out.manifestPreview = r.manifestPreview;
@@ -378,7 +367,7 @@ function listXmlFiles(dir) {
 // minus the known core namespaces. These are the authoritative connector names, and
 // the "used in code" set that gates what may be migrated. Only src/main/mule is
 // scanned — that is where Mule 4 flows and global configs live; confirming a
-// connector from anywhere else could wrongly comment its dependency out of the pom.
+// connector from anywhere else could wrongly migrate it.
 function collectXmlPrefixes(projectDir) {
   const prefixes = new Set();
   const files = listXmlFiles(join(projectDir, "src", "main", "mule"));
@@ -410,72 +399,6 @@ function deriveName(artifactId, xmlPrefixes) {
   const fuzzy = [...xmlPrefixes].filter(boundaryMatch);
   if (fuzzy.length === 1) return { name: fuzzy[0], nameConfirmed: true };
   return { name: aliased, nameConfirmed: false };
-}
-
-// Comment out the migrated connector <dependency> blocks in the child pom's raw
-// text. Only blocks whose groupId:artifactId is in `migratedKeys` are wrapped.
-// The note recorded in the wrapping comment depends on which set the GA is in:
-//   - `unusedKeys`:   "declared but unused" (a connector not referenced in code; not in manifest)
-//   - `excludedKeys`: "runtime-provided; not in manifest"
-//   - otherwise:      "moved to project-manifest.json"
-// Idempotent (skips already-commented blocks) and safe (skips blocks containing a
-// nested comment, which would break XML). Returns { text, edits[], warnings[] }.
-function commentOutDeps(raw, migratedKeys, excludedKeys = new Set(), unusedKeys = new Set()) {
-  const edits = [];
-  const warnings = [];
-
-  // Spans covered by <dependencyManagement>...</dependencyManagement>. The <dependency>
-  // blocks inside only PIN versions (for this or inheriting modules) and must never be
-  // commented out — migratedKeys are collected from <dependencies> only, so a GA that
-  // also happens to be pinned here would otherwise be silently un-managed.
-  const dmRanges = [];
-  const dmRe = /<dependencyManagement\b[\s\S]*?<\/dependencyManagement>/g;
-  let dm;
-  while ((dm = dmRe.exec(raw)) !== null) dmRanges.push([dm.index, dm.index + dm[0].length]);
-  const insideDm = (i) => dmRanges.some(([s, e]) => i >= s && i < e);
-
-  const depRe = /<dependency\b[\s\S]*?<\/dependency>/g;
-  const eol = raw.includes("\r\n") ? "\r\n" : "\n"; // keep a CRLF pom CRLF (Windows checkouts)
-  let result = "";
-  let cursor = 0;
-  let m;
-  while ((m = depRe.exec(raw)) !== null) {
-    const block = m[0];
-    const start = m.index;
-    if (insideDm(start)) continue; // a <dependencyManagement> pin, not a real dependency
-    // RIGID RULE: classifier is the sole discriminator. A dependency on a Mule domain
-    // (mule-domain) is NOT a connector — never comment it out, regardless of whether its GA
-    // happens to be in migratedKeys.
-    const blockClassifier = (block.match(/<classifier>\s*([^<]*?)\s*<\/classifier>/) || [])[1] || "";
-    if (NON_CONNECTOR_CLASSIFIERS.has(blockClassifier.trim())) continue;
-    const ga = `${(block.match(/<groupId>\s*([^<]*?)\s*<\/groupId>/) || [])[1] || ""}:${(block.match(/<artifactId>\s*([^<]*?)\s*<\/artifactId>/) || [])[1] || ""}`;
-    if (!migratedKeys.has(ga)) continue;
-
-    // Already inside a comment? (an unclosed <!-- precedes this block)
-    const before = raw.slice(0, start);
-    if (before.lastIndexOf("<!--") > before.lastIndexOf("-->")) continue;
-
-    // XML comments cannot nest, so an inline <!-- note --> inside the block would break
-    // the wrapping comment. Strip such notes first (the dependency coordinates — all that
-    // matters for recovery — are preserved). If a literal "--" still remains afterward
-    // (e.g. inside a version), we cannot wrap it safely: warn and leave it for manual work.
-    const stripped = block.replace(/<!--[\s\S]*?-->/g, "");
-    if (stripped.includes("--")) {
-      warnings.push(`Skipped commenting ${ga}: block contains "--" (would break XML comment). Comment it out manually.`);
-      continue;
-    }
-    const note = unusedKeys.has(ga)
-      ? `[versionless] removed (connector declared but unused in src/main/mule; not in ${MANIFEST_FILE_NAME})`
-      : excludedKeys.has(ga)
-        ? `[versionless] removed (runtime-provided; not in ${MANIFEST_FILE_NAME})`
-        : `[versionless] moved to ${MANIFEST_FILE_NAME}`;
-    result += raw.slice(cursor, start);
-    result += `<!-- ${note}${eol}${stripped}${eol}-->`;
-    cursor = start + block.length;
-    edits.push(ga);
-  }
-  result += raw.slice(cursor);
-  return { text: result, edits, warnings };
 }
 
 // Escape a string for safe use as a literal inside a RegExp (property names can
@@ -612,13 +535,12 @@ function main() {
     connectors: [],        // final, merged manifest connectors ({ groupId, artifactId }): existing + newly added
     existingRetained: [],  // connector names carried over from a pre-existing manifest
     newlyAdded: [],         // connectors migrated on THIS run (detailed), from uncommented pom deps
-    declaredButUnused: [],  // CONFIRMED connectors (packaging mule-extension) whose namespace is NOT used in src/main/mule — dropped from the manifest; child-pom ones commented out of the pom, parent-pom ones left in place
+    declaredButUnused: [],  // CONFIRMED connectors (packaging mule-extension) whose namespace is NOT used in src/main/mule — dropped from the manifest; pom dependency left in place
     appOrDomainDependencies: [], // deps that are a Mule application/domain packaged as a mule-plugin (packaging mule-application/mule-domain) — NOT connectors: left in place and never written to the manifest
     unclassified: [],       // mule-plugin deps whose packaging could not be read (pom not in local repo) AND whose namespace is not used — left in place, not manifested, reported for manual classification
-    manifestExclusion: [],   // runtime-provided modules (e.g. APIkit) commented out of the child pom but intentionally NOT written to the manifest
+    manifestExclusion: [],   // runtime-provided modules (e.g. APIkit) left in the pom but intentionally NOT written to the manifest
     skipped: [],
     xmlPrefixes: [],
-    pomEdits: [],
     pomVersionlessChanges: [],  // packaging + mule-maven-plugin version edits applied to the child pom
     warnings: [],
     dryRun,
@@ -675,18 +597,9 @@ function main() {
 
   if (report.alreadyVersionless) {
     // The validator gate does not run on a versionless pom, so planning or editing here would change
-    // files with no gate. Stop: this run writes nothing. A connector added since the switch would
-    // otherwise be manifested and commented out of the pom unvalidated.
-    // A Mule app/domain packaged as a mule-plugin is left in the pom by design, so it is not "added".
-    // A dep whose packaging cannot be read may also be one the switch left in place (unknownPackaging).
-    const candidates = collectPluginDeps(childProject, childProps, "child")
-      .filter((d) => d.scope !== "test")
-      .map((d) => ({ d, kind: classifyDependency(d) }))
-      .filter(({ kind }) => kind !== "application" && kind !== "domain");
-    if (candidates.length) {
-      const list = candidates.map(({ d, kind }) => `${d.groupId}:${d.artifactId}${kind === "unknown" ? " (packaging unknown: may be one the switch left in place)" : ""}`);
-      report.warnings.push(`The pom is already versionless but declares ${list.length} uncommented mule-plugin dependenc${list.length === 1 ? "y" : "ies"} that may be new connectors (${list.join(", ")}). Nothing was written: the switch does not re-gate a versionless pom. For a new connector, add it to project-manifest.json by hand and remove it from the pom, or restore the classic pom and re-run the switch.`);
-    }
+    // files with no gate. Stop: this run writes nothing. Connector dependencies stay in the pom after
+    // the switch, so an uncommented mule-plugin dependency is NOT a sign of a new connector. To add one,
+    // edit project-manifest.json by hand, or restore the classic pom and re-run the switch.
     emit(report, "already-versionless", 0);
   }
 
@@ -743,9 +656,7 @@ function main() {
   report.xmlPrefixes = [...xmlPrefixes].sort();
 
   // Derive this run's connectors from the pom deps the parser could see (child pom +
-  // local parent chain). NOTE: the XML parser strips comments, so connectors already
-  // commented out by a previous run are invisible here — that is exactly what makes the
-  // switch idempotent. Only the NEW (still-uncommented) connectors surface.
+  // local parent chain). Re-runs on an already-switched pom stop earlier (alreadyVersionless).
   //
   // CLASSIFY each mule-plugin candidate by its OWN artifact packaging, read from the
   // dependency's .pom in the local Maven repo (authoritative). The consuming pom always
@@ -760,20 +671,15 @@ function main() {
   //
   // A connector is migrated to the manifest ONLY when it is also actually used in the app's
   // Mule code (its namespace prefix appears in src/main/mule). A connector that is declared
-  // but never referenced is dropped from the manifest; a child-pom one is additionally
-  // commented out (it serves no purpose on the versionless runtime). Test-scoped mule-plugins
+  // but never referenced is dropped from the manifest (its pom dependency is left in place). Test-scoped mule-plugins
   // (MUnit tooling) are not application connectors and are skipped, mirroring the plugin.
-  const migratedKeys = new Set();  // child-pom GAs to comment out (migrated connectors, unused connectors, excluded modules)
-  const unusedKeys = new Set();    // child-pom connector GAs commented out as declared-but-unused (subset of migratedKeys)
 
-  // Migrate a confirmed/assumed connector: record it for the manifest, and (child pom only)
-  // mark its dependency to be commented out. Parent-pom deps are left in place (never edited).
+  // Migrate a confirmed/assumed connector: record it for the manifest. The pom dependency
+  // is left in place.
   const migrateConnector = (d, name) => {
     report.newlyAdded.push({
       name, groupId: d.groupId, artifactId: d.artifactId, version: d.version || null, resolvedFrom: d.resolvedFrom,
     });
-    if (d.resolvedFrom === "child") migratedKeys.add(`${d.groupId}:${d.artifactId}`);
-    else report.warnings.push(`${d.groupId}:${d.artifactId} is a connector used in code but declared in a parent POM (${d.resolvedFrom}); added to the manifest, but the dependency is left in place — comment it out in the parent manually if desired.`);
   };
 
   const runtimeProvided = loadRuntimeProvided();
@@ -786,12 +692,9 @@ function main() {
     }
     const ga = `${d.groupId}:${d.artifactId}`;
     if (runtimeProvided.modules.some((m) => m.artifactId === d.artifactId && (!m.groupId || m.groupId === d.groupId))) {
-      // Runtime-provided module (e.g. APIkit): comment its dependency out of the child
-      // pom like a migrated connector, but keep it OUT of the manifest — the versionless
+      // Runtime-provided module (e.g. APIkit): keep it OUT of the manifest — the versionless
       // runtime provides it, so recording it as a manifest connector would be wrong.
       report.manifestExclusion.push({ groupId: d.groupId, artifactId: d.artifactId, resolvedFrom: d.resolvedFrom });
-      if (d.resolvedFrom === "child") migratedKeys.add(ga);
-      else report.warnings.push(`${ga} is excluded from the manifest (runtime-provided) but declared in a parent POM (${d.resolvedFrom}); the dependency is left in place — comment it out in the parent manually if desired.`);
       continue;
     }
 
@@ -800,8 +703,8 @@ function main() {
 
     if (kind === "application" || kind === "domain") {
       // Authoritatively NOT a connector: a Mule app/domain packaged as a mule-plugin and
-      // consumed via <import>/<flow-ref>. Leave the dependency in place (never comment it
-      // out) and keep it out of the manifest.
+      // consumed via <import>/<flow-ref>. Leave the dependency in place and keep it out of
+      // the manifest.
       report.appOrDomainDependencies.push({ groupId: d.groupId, artifactId: d.artifactId, packaging: `mule-${kind}`, resolvedFrom: d.resolvedFrom });
       report.warnings.push(`${ga} is a Mule ${kind} packaged as a mule-plugin (<packaging>mule-${kind}</packaging>), not a connector; left in place and not written to the manifest.`);
       continue;
@@ -809,18 +712,12 @@ function main() {
 
     if (kind === "connector") {
       // Authoritatively a connector. Migrate it if used in code; otherwise drop it from the
-      // manifest and (child pom only) comment it out as declared-but-unused.
+      // manifest as declared-but-unused.
       if (nameConfirmed) {
         migrateConnector(d, name);
       } else {
         report.declaredButUnused.push({ groupId: d.groupId, artifactId: d.artifactId, derivedName: name, resolvedFrom: d.resolvedFrom });
-        if (d.resolvedFrom === "child") {
-          migratedKeys.add(ga);
-          unusedKeys.add(ga);
-          report.warnings.push(`${ga} is a connector (<packaging>mule-extension</packaging>) but its namespace is not used in src/main/mule — dropped from the manifest and commented out of the pom. If it IS used, its XML prefix differs from the artifactId; add it to the manifest manually and restore the dependency.`);
-        } else {
-          report.warnings.push(`${ga} is a connector (<packaging>mule-extension</packaging>) but its namespace is not used in src/main/mule — dropped from the manifest and left in place (parent POMs are not edited).`);
-        }
+        report.warnings.push(`${ga} is a connector (<packaging>mule-extension</packaging>) but its namespace is not used in src/main/mule — dropped from the manifest; the pom dependency is left in place. If it IS used, its XML prefix differs from the artifactId; add it to the manifest manually.`);
       }
       continue;
     }
@@ -832,7 +729,7 @@ function main() {
       migrateConnector(d, name);
     } else {
       // Cannot classify: no local pom AND namespace not used. It may be an unused connector
-      // OR a Mule app/domain-as-plugin. Leave it in place (do NOT comment it out) and warn.
+      // OR a Mule app/domain-as-plugin. Leave it in place and warn.
       report.unclassified.push({ groupId: d.groupId, artifactId: d.artifactId, derivedName: name, resolvedFrom: d.resolvedFrom });
       report.warnings.push(`${ga} could not be classified: its POM is not in the local Maven repo (${localRepoRoot()}) and its namespace is not used in src/main/mule. Left in place and not manifested. Resolve the project's dependencies (e.g. 'mvn dependency:resolve') and re-run for authoritative classification, or classify it manually.`);
     }
@@ -840,8 +737,7 @@ function main() {
 
   // MERGE, never overwrite: read the existing manifest and keep its connectors, then
   // append this run's new ones (deduped by name). This preserves connectors that were
-  // migrated on earlier runs (whose pom deps are now commented out and thus invisible)
-  // and makes re-running a no-op once everything is migrated.
+  // migrated on earlier runs and makes re-running a no-op once everything is migrated.
   // Read any existing manifest from the SOURCE tree (so a hand-authored one is retained),
   // but write the merged result into the STAGED tree.
   const sourceManifestPath = join(projectDir, MANIFEST_FILE_NAME);
@@ -870,7 +766,7 @@ function main() {
   }
 
   // Connectors are written as { groupId, artifactId }: the artifactId is the connector's
-  // Maven artifactId (the same coordinate commented out of the pom), under the fixed
+  // Maven artifactId (the same coordinate as the pom dependency), under the fixed
   // versionless connector groupId.
   report.connectors = mergedArtifactIds.map((artifactId) => ({
     groupId: MANIFEST_CONNECTOR_GROUP_ID,
@@ -881,16 +777,10 @@ function main() {
     connectors: report.connectors,
   };
 
-  // Comment out the child-pom connector deps, then make the pom itself versionless
-  // (packaging + mule-maven-plugin version). Both passes operate on the raw pom text.
+  // Make the pom itself versionless (packaging + mule-maven-plugin version). Connector
+  // dependencies are left untouched. Operates on the raw pom text.
   const rawPom = readFileSync(childPomPath, "utf8");
-  const excludedChildKeys = new Set(
-    report.manifestExclusion.filter((e) => e.resolvedFrom === "child").map((e) => `${e.groupId}:${e.artifactId}`)
-  );
-  const { text: commentedPom, edits, warnings: pomWarnings } = commentOutDeps(rawPom, migratedKeys, excludedChildKeys, unusedKeys);
-  report.pomEdits = edits;
-  report.warnings.push(...pomWarnings);
-  const { text: newPom, changes: versionlessChanges, warnings: versionlessWarnings } = applyVersionlessPomChanges(commentedPom);
+  const { text: newPom, changes: versionlessChanges, warnings: versionlessWarnings } = applyVersionlessPomChanges(rawPom);
   report.pomVersionlessChanges = versionlessChanges;
   report.warnings.push(...versionlessWarnings);
   const pomChanged = newPom !== rawPom;
@@ -938,7 +828,7 @@ function main() {
     emit(report, "error", 1);
   }
   try {
-    // Write the pom when anything changed: connector deps commented out AND/OR the
+    // Write the pom when anything changed: the
     // versionless packaging / plugin-version edits. A core-only app has no dep edits
     // but still needs the packaging flip, so this must not gate on edits.length alone.
     // The staged pom starts as a byte-copy of the source pom, so writing only when

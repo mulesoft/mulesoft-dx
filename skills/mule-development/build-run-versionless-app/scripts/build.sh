@@ -23,7 +23,7 @@
 #                  <packaging>mule-application-versionless</packaging>). Defaults to CWD.
 #
 # Env overrides:
-#   VERSIONLESS_VALIDATOR_VERSION  validator release to gate with (default: newest release; 0.1.0 if unreachable).
+#   VERSIONLESS_VALIDATOR_VERSION  validator release to gate with (default: the plugin resolves RELEASE through your settings.xml mirrors).
 #   VERSIONLESS_VALIDATOR_REPO     validator repo base URL (default public MuleSoft releases).
 #   CONNECTOR_REPOSITORY_URL / CONNECTOR_REPOSITORY_IDS / CONNECTOR_VERSION_STRATEGY
 #                        connector source. Default: the qax Anypoint Exchange facade
@@ -57,15 +57,12 @@ if [ -z "${MAST}" ]; then
 fi
 
 VALIDATOR_REPO="${VERSIONLESS_VALIDATOR_REPO:-https://repository.mulesoft.org/nexus/content/repositories/releases}"
-# Same default as the validate-versionless-switch skill: the newest release on the repo, so the build gate
-# and the standalone check agree. Falls back to 0.1.0 when the metadata is unreachable.
+# The plugin defaults switchValidatorVersion to RELEASE and resolves it through the settings.xml mirrors,
+# so pass the version only when the caller pins one. Never guess a version here: a failed lookup must not
+# silently gate the build with an older validator.
 VALIDATOR_VERSION="${VERSIONLESS_VALIDATOR_VERSION:-}"
-if [ -z "${VALIDATOR_VERSION}" ]; then
-  VALIDATOR_VERSION="$(curl -fsSL --connect-timeout 10 --max-time 30 \
-    "${VALIDATOR_REPO}/org/mule/tools/versionless/versionless-validator/maven-metadata.xml" 2>/dev/null \
-    | sed -n 's:.*<release>\(.*\)</release>.*:\1:p' | head -1 || true)"
-  [ -n "${VALIDATOR_VERSION}" ] || { VALIDATOR_VERSION=0.1.0; echo "WARNING: could not read the latest validator release; using ${VALIDATOR_VERSION}." >&2; }
-fi
+VALIDATOR_ARGS=()
+if [ -n "${VALIDATOR_VERSION}" ]; then VALIDATOR_ARGS=("-DswitchValidatorVersion=${VALIDATOR_VERSION}"); fi
 
 SETTINGS_ARG=()
 # Connectors resolve from Anypoint Exchange by the groupId:artifactId each project-manifest.json
@@ -88,14 +85,14 @@ fi
 
 echo "==> Packaging ${PROJECT_DIR}"
 echo "    mule-ast:        ${MAST}"
-echo "    validator:       ${VALIDATOR_VERSION} from ${VALIDATOR_REPO}"
+echo "    validator:       ${VALIDATOR_VERSION:-RELEASE (plugin default)} from ${VALIDATOR_REPO}"
 echo "    connectors:      ${CONNECTOR_REPOSITORY_URL} (${CONNECTOR_VERSION_STRATEGY})"
 
 # Keep a copy of the Maven log (outside target/, which `clean` wipes) to check that the switch gate ran.
 BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/versionless-build.XXXXXX")"
 ( cd "${PROJECT_DIR}" && mvn clean package ${SETTINGS_ARG[@]+"${SETTINGS_ARG[@]}"} \
     -DmuleAstBinary="${MAST}" \
-    -DswitchValidatorVersion="${VALIDATOR_VERSION}" \
+    ${VALIDATOR_ARGS[@]+"${VALIDATOR_ARGS[@]}"} \
     -DswitchValidatorRepositoryUrl="${VALIDATOR_REPO}" \
     ${CONNECTOR_ARGS[@]+"${CONNECTOR_ARGS[@]}"} ) 2>&1 | tee "${BUILD_LOG}"
 

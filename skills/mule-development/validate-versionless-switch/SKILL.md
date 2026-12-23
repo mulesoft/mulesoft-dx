@@ -19,8 +19,8 @@ compatibility: >
   *-mule-application.jar. One portable jar; no
   per-OS binaries. The jar is the org.mule.tools.versionless:versionless-validator
   release on the public MuleSoft Nexus (network access on first use; no credentials, no VPN).
-  Works on macOS, Linux and Windows (Windows: needs `bash` on PATH (Git for Windows or WSL provides it; you can
-  launch it from PowerShell); install a JDK 17+ and set JAVA_HOME or put java on PATH).
+  Works on macOS, Linux and Windows (Windows: needs Git Bash (Git for Windows) — WSL's bash cannot open `C:\` paths, and
+  `bash.exe` in System32 is WSL's, so run from a Git Bash shell; install a JDK 17+ and set JAVA_HOME or put java on PATH).
 allowed-tools: Bash Read
 metadata:
   author: mule-versionless
@@ -195,7 +195,7 @@ released. Unset it to take the newest release, or pick a released version.
 
 **Windows: `bad interpreter` or `$'\r': command not found`:** the script was checked out with CRLF
 line endings. Run `git config core.autocrlf input`, then re-checkout the skill (the repo's
-`.gitattributes` forces LF for `*.sh`). The scripts need `bash` on PATH (Git for Windows or WSL); PowerShell is fine as the launching shell once `Get-Command bash` resolves, but cmd without bash is not.
+`.gitattributes` forces LF for `*.sh`). Use Git Bash only: run the scripts from a Git Bash shell. WSL bash (often `C:\Windows\System32\bash.exe`, found first on PATH from PowerShell) cannot open `C:\` paths and looks for the JDK under `/mnt/c`, so the scripts fail there.
 
 **Exit 2, `no src/main/mule`:** the path is not the project root. Give the dir that
 holds `pom.xml`, not a file or `src/main/mule`.

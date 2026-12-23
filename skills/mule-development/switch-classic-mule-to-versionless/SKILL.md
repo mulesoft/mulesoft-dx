@@ -41,7 +41,9 @@ skill performs that switch standalone — no IDE, no platform connection, no net
 
 **By default the switch edits your source tree in place** — it rewrites `pom.xml` and
 writes `project-manifest.json` next to it. The switch is idempotent, so re-running a
-fully-migrated app is a no-op.
+fully-migrated app is a no-op: an already-versionless pom stops right after the gate step
+with `already-versionless` and writes nothing (it is **not** re-gated — add new connectors
+to the manifest by hand, or switch from the classic pom again).
 
 **Pass `--stage` for a non-destructive switch.** With `--stage`, the script never edits
 your source tree: it stages a full copy of the project under `target/versionless-staging/`
@@ -78,7 +80,7 @@ switchability** — it runs the switch validator (the sibling
 anything. The gate is **enforced by the script itself**: `switch_to_versionless.mjs`
 runs the sibling `validate.sh` before planning or writing, and exits `3` (blocked) or `1`
 (validator could not run) with nothing written. The result is in the printed result's `validation.status`
-(`passed` / `blocked` / `failed`, or `already-versionless` when the pom is already switched — a re-run is then a no-op) and in the headline `result`. **There is no override — the switch is never
+(`passed` / `blocked` / `failed`, or `already-versionless` when the pom is already switched — the run then stops, writes nothing and runs no gate; if the pom has uncommented mule-plugin dependencies, a warning lists them) and in the headline `result`. **There is no override — the switch is never
 performed without the validator running first.** The validator jar writes its own **validation report**
 (`target/<projectDir>-versionless-validation-report.json`, git-ignored), which holds the connectors, components, feature
 flags and findings. The switch script writes a separate **switch report**
@@ -180,7 +182,7 @@ java -version     # needs JDK 17+ (the switchability gate, Step 2) — or set JA
 Node is assumed present; if `node --version` shows older than 18, tell the user to upgrade to
 Node 18+ before running the switch. Only the switch script needs Node; the gate needs only a JDK.
 
-**Windows.** The scripts need `bash` on PATH (Git for Windows or WSL provides it); you can launch them from PowerShell or Git Bash. The switch and
+**Windows.** The scripts need `bash` on PATH (use **Git Bash only** — WSL's bash, often found first as `System32\bash.exe`, cannot open `C:\` paths); run them from Git Bash. The switch and
 the gate work there. **Building the jar does not** — see Step 5. If a script fails with
 `$'\r': command not found`, it was checked out with CRLF line endings: set
 `git config core.autocrlf input` and re-checkout (the repo's `.gitattributes` forces LF for `*.sh`).
@@ -202,7 +204,7 @@ under the skill's base directory (the "skill is now active" message in Cline/Vib
 
 | Script | Purpose | Output |
 | --- | --- | --- |
-| `scripts/switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]` | The whole switch (**always** gated on the validator — no override): reads the pom + Mule XML and writes the `project-manifest.json` + versionless `pom.xml` (comments out connector deps, sets versionless packaging + mule-maven-plugin version). By default it edits the source tree in place. `--stage` writes into a copy under `target/versionless-staging/` instead, leaving source untouched. `--dry-run` plans only, writes nothing. | JSON result on stdout, saved as `target/<projectDir>-versionless-switch-report.json` unless `--dry-run` (and, unless `--dry-run`, the rewritten pom + manifest — in source, or under `target/versionless-staging/` with `--stage`) |
+| `scripts/switch_to_versionless.mjs [projectDir] [--stage] [--dry-run]` | The whole switch (**always** gated on the validator — no override): reads the pom + Mule XML and writes the `project-manifest.json` + versionless `pom.xml` (comments out connector deps, sets versionless packaging + mule-maven-plugin version). By default it edits the source tree in place. `--stage` writes into a copy under `target/versionless-staging/` instead, leaving source untouched. `--dry-run` plans only, writes nothing. | JSON result on stdout, saved as `target/<projectDir>-versionless-switch-report.json` only when `result` is `switched` (and, then, the rewritten pom + manifest — in source, or under `target/versionless-staging/` with `--stage`) |
 
 To build the app into a jar, this skill calls the sibling **build-run-versionless-app**
 skill's `scripts/build.sh <dir>`. `build.sh` takes only a directory (it has no `--stage` option):
@@ -313,7 +315,7 @@ Two reports, both under `<projectDir>/target/` (git-ignored, excluded from the s
 
 - **Validation report** — `<app>-versionless-validation-report.json`, written by the validator jar. It holds the
   connectors, components, feature flags, verdicts and every finding.
-- **Switch report** — `<app>-versionless-switch-report.json`, written by the switch script (not for `--dry-run`),
+- **Switch report** — `<app>-versionless-switch-report.json`, written by the switch script only when it actually switched (not for `--dry-run`, blocked, failed, error or already-versionless runs),
   with a `generatedAt` timestamp. Its `validation` section is short — `summary` (e.g. "Validation passed: 0 blocker(s), app is
   switchable."), `status`, `verdict`, `blockerCount`, `validatedAt` and `validatorReport` (the path to the validation
   report). When the gate blocks, read the blocker detail from the validation report.
@@ -337,7 +339,7 @@ Run the script in dry-run mode to see exactly what will change, writing nothing:
 node <skill-dir>/scripts/switch_to_versionless.mjs <projectDir> [--stage] --dry-run
 ```
 
-Read the JSON result the script prints on stdout (the same content is saved as the switch report, whose path is `switchReport`; `--dry-run` saves nothing):
+Read the JSON result the script prints on stdout (the same content is saved as the switch report, whose path is `switchReport`, only when the result is `switched`):
 
 - **`result`** — the headline outcome: `switched`, `already-versionless`, `validated` (`--dry-run`: validator passed, nothing written), `not-switchable` (validator blockers), `validator-failed`, or `error`.
 - **`mode`** — `in-place`, `staged` (`--stage`) or `dry-run`. **`projectDir`** — the project the switch ran on. **`outputDir`** — where `pom.xml` and `project-manifest.json` are written (the project root, or `<projectDir>/target/versionless-staging` with `--stage`). 
@@ -349,6 +351,7 @@ Sections below appear **only when they have entries**:
 
 - **`manifestExclusion[]`** — runtime-provided modules (e.g. `mule-apikit-module`, `mule-validation-module`, `json-logger`) removed from the pom but intentionally **not** written to the manifest; the runtime supplies them.
 - **`needsReview`** — dependencies to check by hand: **`unusedConnectors[]`** (real connectors whose namespace is not used in `src/main/mule`; dropped from the manifest, child-pom ones commented out), **`appsAndDomains[]`** (a Mule app/domain packaged as a `mule-plugin`; not a connector, left in the pom) and **`unknownPackaging[]`** (pom not in the local Maven repo and namespace unused; left in place — run `mvn dependency:resolve` and re-run).
+- **`skipped[]`** — test-scoped mule-plugins (MUnit tooling) left alone; check it when a connector you expected is missing. **`xmlPrefixes[]`** (with `needsReview.unusedConnectors[]`) — the namespace prefixes the app really uses, to reconcile false "unused" drops. **`runtimeProvidedSource`** — the `runtime-provided.json` that decided `manifestExclusion[]`.
 - **`pomChanges[]`** — dependency blocks commented out, plus the packaging and mule-maven-plugin version edits.
 - **`warnings[]`** — unresolved versions, parent-declared connectors, unused deps, a parent pom outside the project root (under `--stage`), or a packaging/plugin edit that must be done manually (e.g. the plugin version lives in a parent pom).
 
@@ -432,10 +435,10 @@ were moved, which were skipped and why, any connector whose version could not be
 (written as `version: null`), any parent-declared connectors left in place, and — if you
 built — the jar path. State plainly if anything needs manual follow-up.
 
-The only report on disk is the validator jar's own, at
-`<projectDir>/target/<app>-versionless-validation-report.json` (git-ignored, excluded from the staged copy), so there is
-nothing to clean up. The gate always runs against the source `projectDir`, so it lives under the source `target/`
-even with `--stage`.
+Both reports live under `<projectDir>/target/` (git-ignored, excluded from the staged copy), so there is
+nothing to clean up: the validator jar's `<app>-versionless-validation-report.json`, and, after a real
+switch, `<app>-versionless-switch-report.json`. The gate always runs against the source `projectDir`, so they sit under the
+source `target/` even with `--stage`. A later `mvn clean` (which `build.sh` runs) deletes both.
 
 ## Best Practices
 

@@ -14,9 +14,11 @@
 #   stop                          stop a mule-server started by `start`
 #   deploy <jar> [name]           POST /apps {"name","path"} — registers one route per flow. name defaults
 #                                 to the jar's file stem, sanitized to A-Za-z0-9._- (max 128)
-#   run <app>/<flow> [body]       POST http://:8081/<app>/<flow> with an optional JSON body and the
-#                                 x-muleversionless-appname: <app> header (MULE_APP_NAME overrides
-#                                 the header when the first path segment is not the app name)
+#   run <app> <path> [body]       POST http://:8081<path> with an optional JSON body and the
+#                                 x-muleversionless-appname: <app> header. <app> is the deployed name
+#                                 (the "name" in the deploy response); <path> is the route to hit — the
+#                                 HTTP listener path (e.g. /hello, /api/books), as in classic Mule,
+#                                 NOT /<app>/<flow>. Take it from the deploy response's routes[].
 #   list                          GET /apps
 #   undeploy <app>                DELETE /apps/<app>
 #
@@ -24,8 +26,10 @@
 #      MULE_CONNECTOR_DIR — where the runtime dlopens connector libraries from. If unset, this
 #      script uses the connectors/ dir next to the mule-server it found in the tools cache. The
 #      runtime's own default is /opt/mule/connectors, which the skill does not populate.
-#      MULE_MAX_PAYLOAD_BYTES (1048576) and MULE_RESTRICT_LOOPBACK (true) default to the values the
-#      runtime image sets; the bare binary refuses to start without MULE_MAX_PAYLOAD_BYTES.
+#      MULE_MAX_PAYLOAD_BYTES (1048576) defaults to the runtime image's value; the bare binary refuses
+#      to start without it. MULE_RESTRICT_LOOPBACK defaults to false locally, so apps can call a local
+#      mock or their own listener on localhost as in classic Mule; export MULE_RESTRICT_LOOPBACK=true
+#      to block outbound HTTP/CPS calls to loopback addresses, as the runtime image does.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -67,7 +71,7 @@ case "${cmd}" in
     fi
     MULE_CONTROL_PORT="${CONTROL_PORT}" MULE_APP_PORT="${APP_PORT}" MULE_CONNECTOR_DIR="${CONNECTOR_DIR}" \
       MULE_MAX_PAYLOAD_BYTES="${MULE_MAX_PAYLOAD_BYTES:-1048576}" \
-      MULE_RESTRICT_LOOPBACK="${MULE_RESTRICT_LOOPBACK:-true}" \
+      MULE_RESTRICT_LOOPBACK="${MULE_RESTRICT_LOOPBACK:-false}" \
       "${SERVER}" >"${LOGFILE}" 2>&1 &
     echo $! > "${PIDFILE}"
     # Poll /health rather than sleep — the server binds in well under a second, but be robust.
@@ -103,9 +107,12 @@ case "${cmd}" in
     echo
     ;;
   run)
-    route="${1:?usage: run <app>/<flow> [body]}"; body="${2:-{\}}"
-    curl -fsS -XPOST "http://127.0.0.1:${APP_PORT}/${route}" \
-      -H "x-muleversionless-appname: ${MULE_APP_NAME:-${route%%/*}}" \
+    app="${1:?usage: run <app> <path> [body]}"
+    route="${2:?usage: run <app> <path> [body]}"
+    body="${3:-\{\}}"
+    route="/${route#/}"
+    curl -fsS -XPOST "http://127.0.0.1:${APP_PORT}${route}" \
+      -H "x-muleversionless-appname: ${app}" \
       -H 'content-type: application/json' -d "${body}"
     echo
     ;;
@@ -116,7 +123,7 @@ case "${cmd}" in
     curl -fsS -XDELETE "${CONTROL}/apps/${1:?usage: undeploy <app>}"; echo
     ;;
   *)
-    echo "usage: deploy-run.sh {start|stop|deploy <jar> [name]|run <app>/<flow> [body]|list|undeploy <app>}" >&2
+    echo "usage: deploy-run.sh {start|stop|deploy <jar> [name]|run <app> <path> [body]|list|undeploy <app>}" >&2
     exit 1
     ;;
 esac

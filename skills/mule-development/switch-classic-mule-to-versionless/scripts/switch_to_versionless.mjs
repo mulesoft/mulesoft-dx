@@ -246,16 +246,22 @@ function emit(r, result, code) {
   out.manifest = { connectors: ids(r.connectors), added: r.newlyAdded.map((d) => d.version ? `${d.artifactId}@${d.version}` : d.artifactId) };  // version is not kept in the manifest, so record it here
   // Only sections with something in them are printed, so an empty list never has to be explained.
   if (r.manifestExclusion.length) out.manifestExclusion = ids(r.manifestExclusion);  // runtime-provided: removed from pom, NOT in manifest
+  if (r.runtimeProvidedSource) out.runtimeProvidedSource = r.runtimeProvidedSource;  // which runtime-provided.json decided the exclusions
+  if (r.skipped.length) out.skipped = r.skipped;                                    // test-scoped mule-plugins (MUnit tooling), left alone
   const review = {};
   if (r.declaredButUnused.length) review.unusedConnectors = ids(r.declaredButUnused);          // real connectors never used in src/main/mule: not manifested
   if (r.appOrDomainDependencies.length) review.appsAndDomains = ids(r.appOrDomainDependencies); // Mule app/domain packaged as a plugin: left in pom
   if (r.unclassified.length) review.unknownPackaging = ids(r.unclassified);                     // pom not in local Maven repo, namespace unused: classify manually
   if (Object.keys(review).length) out.needsReview = review;
+  // Needed to reconcile false "unused" drops: compare against the namespaces the app really uses.
+  if (review.unusedConnectors && r.xmlPrefixes.length) out.xmlPrefixes = r.xmlPrefixes;
   const pomChanges = [...r.pomEdits.map((e) => `commented out ${e}`), ...r.pomVersionlessChanges];
   if (pomChanges.length) out.pomChanges = pomChanges;
   if (r.warnings.length) out.warnings = r.warnings;
   if (r.manifestPreview) out.manifestPreview = r.manifestPreview;
-  if (!r.dryRun) {
+  if (result === "switched") {
+    // Only a switch that actually wrote files leaves a report; error, blocked, failed, dry-run and
+    // already-versionless runs write nothing (not even target/ in a folder that is not a project).
     // Under target/ (git-ignored; excluded from the staged copy), next to the validation report.
     const switchReport = join(r.projectDir, "target", `${basename(r.projectDir)}-versionless-switch-report.json`);
     try {
@@ -653,6 +659,17 @@ function main() {
   const childProject = readPomProject(childPomPath);
   const childProps = extractProperties(childProject);
 
+  if (report.alreadyVersionless) {
+    // The validator gate does not run on a versionless pom, so planning or editing here would change
+    // files with no gate. Stop: this run writes nothing. A connector added since the switch would
+    // otherwise be manifested and commented out of the pom unvalidated.
+    const added = collectPluginDeps(childProject, childProps, "child").filter((d) => d.scope !== "test");
+    if (added.length) {
+      report.warnings.push(`The pom is already versionless but declares ${added.length} uncommented mule-plugin dependenc${added.length === 1 ? "y" : "ies"} (${added.map((d) => `${d.groupId}:${d.artifactId}`).join(", ")}). Nothing was written: the switch gate does not run on a versionless pom. Add them to project-manifest.json by hand and remove them from the pom, or restore the classic pom and re-run the switch.`);
+    }
+    emit(report, "already-versionless", 0);
+  }
+
   // Walk the local parent chain for inherited deps / properties.
   const ancestors = [];
   let curProject = childProject;
@@ -912,7 +929,7 @@ function main() {
     emit(report, "error", 1);
   }
   report.wrote = true;
-  emit(report, report.alreadyVersionless ? "already-versionless" : "switched", 0);
+  emit(report, "switched", 0);
 }
 
 main();

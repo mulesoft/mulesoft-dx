@@ -110,8 +110,8 @@ Given a versionless Mule project root (a `pom.xml` with
 3. **Deploys and runs** (linux-amd64, darwin-arm64) the jar on `mule-server` from the
    runtime-tools: the runtime reads only `META-INF/mule-artifact/artifact.ast`
    from the jar, `dlopen`s each connector the app's `project-manifest.json`
-   declares, builds the flows, and registers one HTTP route per flow at
-   `/<app>/<flow>`.
+   declares, builds the flows, and registers each flow's HTTP listener path
+   (as in classic Mule) under the deployed app's name.
 
 The three phases correspond to the three scripts (`setup.sh`, `build.sh`,
 `deploy-run.sh`); `resolve-runtime-tools.sh` is the Nexus fetcher they call.
@@ -156,6 +156,9 @@ It writes only under `~/.m2/repository/org/mule/tools/maven/` and is idempotent.
 > has. `build.sh` prints `switch gate ran ✓` when it ran, and a WARNING when it did not (then
 > `-DswitchValidatorVersion` is ignored); in that case run **skill validate-versionless-switch**
 > on the classic app before switching.
+>
+> `build.sh` runs `mvn clean package`, which deletes `target/` — including the validation and switch
+> reports an in-place switch left there. Read them before building.
 
 ## Prerequisites
 
@@ -182,8 +185,8 @@ Env overrides (all optional):
 - `MULE_MAVEN_PLUGIN_VERSION` / `MULE_MAVEN_PLUGIN_LOCAL_DIR` — plugin version, or a
   plugin checkout to `mvn install` (see "Where the plugin comes from").
 - `VERSIONLESS_VALIDATOR_VERSION` / `VERSIONLESS_VALIDATOR_REPO` — validator release
-  (default: the newest release, the same as the validate skill; 0.1.0 if Nexus is unreachable) and repo
-  (default public releases).
+  (default: unset, so the plugin resolves `RELEASE` through your settings.xml mirrors; the script passes
+  `-DswitchValidatorVersion` only when this is set) and repo (default public releases).
 - `CONNECTOR_REPOSITORY_URL` / `CONNECTOR_REPOSITORY_IDS` / `CONNECTOR_VERSION_STRATEGY` —
   connector source. **Default:** the qax Exchange facade
   (`https://maven.qax.anypoint.mulesoft.com/api/v3/maven`), id `versionless-connectors`,
@@ -206,7 +209,7 @@ they work from any CWD.
 | --- | --- |
 | `scripts/setup.sh` | Make the plugin resolvable in `~/.m2` (public Nexus release, or a local build); pull `mule-ast` from Nexus and cache it; verify it runs + the toolchain. Run once per machine. |
 | `scripts/build.sh <project-dir>` | `mvn clean package` driving the Nexus-pulled build tools; the plugin resolves the switch validator (newest public release unless pinned) + each connector (Exchange) by GAV. Runs the switch gate, then produces the versionless jar. |
-| `scripts/deploy-run.sh {start\|stop\|deploy <jar> [name]\|run <app>/<flow> [body]\|list\|undeploy <app>}` | (linux-amd64, darwin-arm64) Drive `mule-server`. |
+| `scripts/deploy-run.sh {start\|stop\|deploy <jar> [name]\|run <app> <path> [body]\|list\|undeploy <app>}` | (linux-amd64, darwin-arm64) Drive `mule-server`. |
 | `scripts/resolve-runtime-tools.sh` | Shared Nexus fetcher: picks this host's classifier, sha256-verifies, caches the ZIP, unpacks into `--out-dir`. Called by `setup.sh`; not run directly. |
 
 ## Workflow
@@ -248,7 +251,7 @@ they work from any CWD.
    `POST /apps`. The name defaults to the jar's file stem, sanitized to 1–128
    characters of `A-Za-z0-9._-`. Pass a second argument to choose another name.
    Every request to port 8081 must then carry `x-muleversionless-appname: <name>`.
-   `deploy-run.sh run <name>/<flow>` adds it for you, taking the name from the first path segment (set `MULE_APP_NAME` when it is not — an HTTP listener path such as `x` or an APIkit route `api/books`). For any other client, such as `curl`, add it
+   `deploy-run.sh run <name> <path>` adds it for you; `<path>` is the HTTP listener path (e.g. `/hello`, `/api/books`), not `/<name>/<flow>`. For any other client, such as `curl`, add it
    yourself. A missing, repeated, empty or non-ASCII header returns `400`. An
    unknown app returns `404`. The flow never sees the header. This needs a
    `mule-server` built from a ref that includes the header routing (mule-versionless
@@ -316,8 +319,11 @@ libraries from — the runtime-tools `connectors/` dir (next to `bin/`) by
 default; override it with `MULE_CONNECTOR_DIR` to point at a different set. The
 server keeps running until `deploy-run.sh stop`.
 
-> It sets `MULE_MAX_PAYLOAD_BYTES=1048576` and `MULE_RESTRICT_LOOPBACK=true`, the runtime
-> image's defaults (override either by exporting it). On a classifier whose ZIP has no
+> It sets `MULE_MAX_PAYLOAD_BYTES=1048576` (the runtime image's default) and
+> `MULE_RESTRICT_LOOPBACK=false`, so apps can call a local mock or their own listener on
+> `localhost`, as in classic Mule. Export `MULE_RESTRICT_LOOPBACK=true` to block outbound HTTP/CPS
+> calls to loopback addresses, as the runtime image does; if such a call fails with a loopback/blocked
+> error, check this variable first. On a classifier whose ZIP has no
 > `mule-server` this step stops immediately: run on linux-amd64 or darwin-arm64, or point
 > `MULE_CONNECTOR_DIR` + a locally built `mule-server`.
 
@@ -333,23 +339,24 @@ JAR="$(ls <project-dir>/target/*-mule-application-versionless.jar)"
 # → {"name":"…-mule-application-versionless","flow_count":1,"routes":["/…-mule-application-versionless/flowtotestpayload"],"status":"deployed"}
 ```
 
-The route prefix is the jar's file stem, so an in-tree deploy yields a long
-`/<artifact-name>/<flow>` route — expected. Capture the exact route from the
-deploy response and reuse it. The request body becomes the message payload; pass
-JSON to exercise expression-driven flows:
+The app name defaults to the jar's file stem, so an in-tree deploy yields a long name
+such as `…-mule-application-versionless` — expected (pass a second argument to `deploy` to
+choose a shorter one). Requests match on the HTTP listener path, not on the app name: take
+the exact route from the deploy response's `routes[]`. The request body becomes the message
+payload; pass JSON to exercise expression-driven flows:
 
 ```bash
-ROUTE="<artifact-name>/flowtotestpayload"   # copy from the deploy response's routes[]
-<skill-dir>/scripts/deploy-run.sh run "$ROUTE" '{"msg":"hi"}'
+APP="<name from the deploy response>"
+ROUTE="/<listener-path>"                    # copy from the deploy response's routes[]
+<skill-dir>/scripts/deploy-run.sh run "$APP" "$ROUTE" '{"msg":"hi"}'
 # → Versionless is ready to rock!
-<skill-dir>/scripts/deploy-run.sh run "$ROUTE" '{}'
+<skill-dir>/scripts/deploy-run.sh run "$APP" "$ROUTE" '{}'
 # → Are you sure you want to build your integration with Classic Mule?
 ```
 
-For an APIkit-style app the registered routes are the listener paths themselves
-(e.g. `/api/*`), not `/<app>/<flow>` — hit them directly (e.g.
-`curl http://localhost:8081/api/books`). Always use the exact routes from the
-deploy response. List and clean up as needed:
+For an APIkit-style app the routes are likewise the listener paths (e.g. `/api/*`);
+`deploy-run.sh run <app> /api/books` works, or use `curl` with the app-name header.
+Always use the exact routes from the deploy response. List and clean up as needed:
 
 ```bash
 <skill-dir>/scripts/deploy-run.sh list

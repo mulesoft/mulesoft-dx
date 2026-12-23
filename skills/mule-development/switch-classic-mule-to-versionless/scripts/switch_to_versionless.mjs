@@ -177,6 +177,15 @@ const FALLBACK_RUNTIME_PROVIDED = [
   { groupId: "org.mule.consulting.logging", artifactId: "minimal-logging" },
 ];
 
+// runtime-provided.json lists core namespaces (mule, ee, tls) by name only, with no Maven
+// coordinate, yet some classic apps still declare the artifact behind one: `ee` (DataWeave
+// <ee:transform>) as org.mule.modules:mule-ee-core. Left in the pom, that EE-only dependency
+// breaks the versionless build (it resolves only from credentialed EE repositories), so map
+// those names to their coordinates. Always applied, whichever list is in use.
+const CORE_RUNTIME_PROVIDED = [
+  { groupId: "org.mule.modules", artifactId: "mule-ee-core" },  // runtime-provided module "ee"
+];
+
 function runtimeProvidedPath() {
   if (process.env.VERSIONLESS_RUNTIME_PROVIDED) return process.env.VERSIONLESS_RUNTIME_PROVIDED;
   const cacheRoot = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
@@ -184,7 +193,7 @@ function runtimeProvidedPath() {
 }
 
 // Returns { modules: [{groupId?, artifactId}], source, warning? }. Only modules with an artifactId can
-// be matched to a pom dependency (core namespaces such as mule/ee/tls have none).
+// be matched to a pom dependency; CORE_RUNTIME_PROVIDED is always appended (see above).
 function loadRuntimeProvided() {
   const path = runtimeProvidedPath();
   try {
@@ -192,10 +201,10 @@ function loadRuntimeProvided() {
     const modules = (json.modules || []).filter((m) => m && m.artifactId)
       .map((m) => ({ groupId: m.groupId || null, artifactId: m.artifactId }));
     if (modules.length === 0) throw new Error("no modules with an artifactId");
-    return { modules, source: path };
+    return { modules: [...modules, ...CORE_RUNTIME_PROVIDED], source: path };
   } catch (e) {
     return {
-      modules: FALLBACK_RUNTIME_PROVIDED, source: "built-in fallback",
+      modules: [...FALLBACK_RUNTIME_PROVIDED, ...CORE_RUNTIME_PROVIDED], source: "built-in fallback",
       warning: `could not read runtime-provided modules from ${path} (${e.message}); using the built-in list (as of validator 0.1.1). Run the validate skill to refresh the file; a module the runtime added since then would be written to the manifest.`,
     };
   }

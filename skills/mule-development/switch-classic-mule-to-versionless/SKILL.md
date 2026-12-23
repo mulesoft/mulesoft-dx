@@ -117,7 +117,8 @@ passes it:
    validation, json-logger and the others listed in the validator's `runtime-provided.json`
    (extracted by `validate.sh` to `~/.cache/mule-versionless/capabilities/runtime/runtime-provided.json`;
    override the path with `VERSIONLESS_RUNTIME_PROVIDED`; a module with no `groupId` there matches any
-   group) — are a special case: their
+   group), plus `org.mule.modules:mule-ee-core` (the artifact behind the runtime-provided `ee`
+   namespace, which that file lists without a coordinate) — are a special case: their
    `<dependency>` is commented out of the child pom like a migrated connector, but they
    are deliberately **not** written to the manifest, because the versionless runtime
    supplies them itself. A `mule-domain` *classifier* on a block is also a belt-and-braces

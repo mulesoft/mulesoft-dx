@@ -146,11 +146,12 @@ resolvable in `~/.m2`:
 It writes only under `~/.m2/repository/org/mule/tools/maven/` and is idempotent.
 
 > Until 4.11.0 is released to public Nexus, the default `setup.sh` run fails at the plugin fetch.
-> Build the plugin from branch `tzeree/versionless-core-runtime-provided` (PR #1158 — stacked on
-> #1107; it carries the optional connector release-manifest **and** the Anypoint Exchange
+> Build the plugin from branch `chore/versionless-mule-project-support` (the head of PR #1107; PR
+> #1158 merged into it the optional connector release-manifest **and** the Anypoint Exchange
 > `-SNAPSHOT-<timestamp>` resolver fix that `LATEST_SNAPSHOT` needs) and point
 > `MULE_MAVEN_PLUGIN_LOCAL_DIR` at that checkout. `mvn install` there installs `4.11.0-SNAPSHOT`,
-> which is the version the app pom pins.
+> which is the version the app pom pins. If `4.11.0-SNAPSHOT` is already in `~/.m2`, run
+> `MULE_MAVEN_PLUGIN_VERSION=4.11.0-SNAPSHOT scripts/setup.sh` instead.
 
 > The build-time switch gate is the plugin's `validate-switch` goal, which not every plugin build
 > has. `build.sh` prints `switch gate ran ✓` when it ran, and a WARNING when it did not (then

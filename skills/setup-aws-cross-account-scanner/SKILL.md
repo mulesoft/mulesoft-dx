@@ -82,7 +82,8 @@ relative to its own location.
 
 ### 1. Establish the account scope and deployment mode
 
-Collect the scanner selections, hub account ID, existing scanner principal ARN,
+Collect the scanner selections (for `api-gateway`, also whether to scan REST APIs,
+HTTP APIs or both; default both), hub account ID, existing scanner principal ARN,
 spoke account IDs or organization scope, AWS CLI deployment profiles, deployment
 region, role names, and External ID. Reuse values already provided. Credentials
 stay in the customer's local AWS configuration; ask for profile names rather
@@ -149,8 +150,8 @@ find an account before its role is ready.
 ### 4. Validate AWS access and provide scanner connection values
 
 Use the **scanner identity's** local credentials for `validate`, with the same
-hub role, spoke role name, External ID, accounts and scanner selections. See the
-guide's validation example. This checks the role chain and selected AWS list
+hub role, spoke role name, External ID, accounts, scanner selections and
+`--gateway-types`. See the guide's validation example. This checks the role chain and selected AWS list
 APIs; `--require-nonempty` also rejects empty resource lists. This command requires
 explicit `--accounts`, even when planning to use discovery in the scanner. It
 does not exercise Organizations discovery or automatic enrollment.

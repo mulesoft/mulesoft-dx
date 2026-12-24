@@ -62,7 +62,7 @@ scopes where AWS supports them.
 
 ### API Gateway REST and HTTP APIs
 
-- `apigateway:GET` (covers REST APIs under `/restapis*`, HTTP APIs under `/apis*` including stages and the OpenAPI export, and custom domains under `/domainnames*`)
+- `apigateway:GET` (covers REST APIs under `/restapis*`, HTTP APIs under `/apis*` including stages and the OpenAPI export, and custom domains under `/domainnames*`). With `--gateway-types rest,http` (default) it is granted on `*`; `rest` keeps `*` and denies `/apis*`; `http` grants only `/apis*` and `/domainnames*`.
 - `route53:ListHealthChecks`
 - `wafv2:GetWebACLForResource`
 

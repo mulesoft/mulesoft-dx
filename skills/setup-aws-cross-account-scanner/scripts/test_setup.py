@@ -298,6 +298,65 @@ class ProvisioningTests(unittest.TestCase):
         self.assertIn('No api-gateway-http fixtures discovered', err)
         self.assertIsNotNone(error)
 
+    def test_gateway_types_default_to_rest_and_http(self):
+        params = setup.spoke_parameters(self.base())
+        self.assertEqual('true', params['EnableApiGatewayRest'])
+        self.assertEqual('true', params['EnableApiGatewayHttp'])
+
+    def test_gateway_types_select_one_type(self):
+        rest = setup.spoke_parameters(self.base('--gateway-types', 'rest'))
+        self.assertEqual(('true', 'false'), (rest['EnableApiGatewayRest'], rest['EnableApiGatewayHttp']))
+        http = setup.spoke_parameters(self.base('--gateway-types', 'http'))
+        self.assertEqual(('false', 'true'), (http['EnableApiGatewayRest'], http['EnableApiGatewayHttp']))
+
+    def test_gateway_types_rejects_unknown_empty_and_duplicate_values(self):
+        for value in ('websocket', 'rest,websocket', '', 'rest,rest'):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.base('--gateway-types', value)
+
+    def test_spoke_template_scopes_apigateway_get_to_the_selected_types(self):
+        template = json.loads((Path(__file__).parent / 'spoke-role.json').read_text())
+        statements = template['Resources']['ApiGatewayPolicy']['Properties']['PolicyDocument']['Statement']
+        read = statements[0]
+        self.assertEqual(['apigateway:GET'], read['Action'])
+        # REST selected keeps the original wildcard so existing setups are unchanged.
+        self.assertEqual(['ApiGatewayRest', '*'], read['Resource']['Fn::If'][:2])
+        # HTTP only grants the HTTP API and custom domain paths.
+        self.assertEqual(['arn:${AWS::Partition}:apigateway:*::/apis*', 'arn:${AWS::Partition}:apigateway:*::/domainnames*'],
+                         [item['Fn::Sub'] for item in read['Resource']['Fn::If'][2]])
+        # REST only keeps the wildcard but denies the HTTP API path.
+        condition, deny, absent = statements[2]['Fn::If']
+        self.assertEqual('ApiGatewayRestOnly', condition)
+        self.assertEqual(('Deny', ['apigateway:GET']), (deny['Effect'], deny['Action']))
+        self.assertEqual(['arn:${AWS::Partition}:apigateway:*::/apis*'], [item['Fn::Sub'] for item in deny['Resource']])
+        self.assertEqual({'Ref': 'AWS::NoValue'}, absent)
+        self.assertEqual('true', template['Parameters']['EnableApiGatewayRest']['Default'])
+        self.assertEqual('true', template['Parameters']['EnableApiGatewayHttp']['Default'])
+
+    def test_validate_rest_only_skips_http_and_ignores_missing_http_apis(self):
+        calls, out, err, error = self.validate_api_gateway(rest_items=[{}], extra=['--gateway-types', 'rest', '--require-nonempty'])
+        self.assertIsNone(error)
+        self.assertNotIn(('apigatewayv2', 'get-apis'), calls)
+        self.assertIn('api-gateway: 1 resources', out)
+        self.assertNotIn('api-gateway-http', out)
+
+    def test_validate_http_only_skips_rest_and_ignores_missing_rest_apis(self):
+        calls, out, err, error = self.validate_api_gateway(http_items=[{'ProtocolType': 'HTTP'}], extra=['--gateway-types', 'http', '--require-nonempty'])
+        self.assertIsNone(error)
+        self.assertNotIn(('apigateway', 'get-rest-apis'), calls)
+        self.assertIn('api-gateway-http: 1 resources', out)
+        self.assertNotIn('api-gateway: ', out)
+
+    def test_validate_rest_only_require_nonempty_still_fails_without_rest_apis(self):
+        _, _, err, error = self.validate_api_gateway(http_items=[{'ProtocolType': 'HTTP'}], extra=['--gateway-types', 'rest', '--require-nonempty'])
+        self.assertIn('No api-gateway fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_http_only_require_nonempty_still_fails_without_http_apis(self):
+        _, _, err, error = self.validate_api_gateway(rest_items=[{}], extra=['--gateway-types', 'http', '--require-nonempty'])
+        self.assertIn('No api-gateway-http fixtures discovered', err)
+        self.assertIsNotNone(error)
+
     def test_auto_stackset_targets_root_without_account_filter(self):
         args = self.auto_stackset_args()
         targets = setup.target_arguments(args, [])

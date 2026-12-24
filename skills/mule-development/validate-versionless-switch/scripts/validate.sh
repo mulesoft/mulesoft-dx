@@ -110,6 +110,7 @@ if [[ -z "$java_bin" ]]; then
   echo "ERROR: no JDK 17+ found. Set JAVA_HOME to a JDK 17+ install, or install one" >&2
   echo "       (macOS: 'brew install openjdk@17'; Linux: a temurin/openjdk 17 package;" >&2
   echo "       Windows: 'winget install EclipseAdoptium.Temurin.17.JDK', then reopen the shell)." >&2
+  echo "       Windows: run this script from Git Bash (not WSL bash, which cannot open C:\ paths)." >&2
   exit 1
 fi
 if [[ -n "${VERSIONLESS_VALIDATOR_JAR:-}" ]]; then
@@ -119,16 +120,36 @@ else
   jar="$(fetch_jar)" || exit 1
 fi
 
-# Default report location: for a project dir, write under <project>/target/ (git-ignored, and skipped by the
-# staged switch) so a read-only pre-check does not leave an untracked file in the source tree. For a jar the
-# validator's own default (next to the jar) is kept. An explicit --out always wins.
+# Publish the runtime-provided module list (APIkit, validation, json-logger, ...) from the jar to
+#   <cache>/capabilities/runtime/runtime-provided.json
+# so the switch can drop those dependencies from pom.xml without writing them to project-manifest.json.
+# Best effort: a failure here never blocks validation (the switch then warns and uses a built-in fallback).
+extract_runtime_provided() {
+  local dst="$cache/capabilities/runtime" tmp
+  mkdir -p "$dst" 2>/dev/null || return 0
+  tmp="$dst/runtime-provided.json.$$"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -p "$jar" capabilities/runtime/runtime-provided.json >"$tmp" 2>/dev/null || true
+  else
+    ( cd "$dst" && "$(dirname "$java_bin")/jar" xf "$jar" capabilities/runtime/runtime-provided.json 2>/dev/null \
+        && mv -f capabilities/runtime/runtime-provided.json "$tmp" && rm -rf capabilities ) 2>/dev/null || true
+  fi
+  if [[ -s "$tmp" ]]; then mv -f "$tmp" "$dst/runtime-provided.json"; else rm -f "$tmp"; fi
+  return 0
+}
+extract_runtime_provided
+
+# The report NAME is the validator jar's own default (<name>-versionless-validation-report.json). Only for a
+# project dir do we redirect the LOCATION to <project>/target/ (git-ignored, and skipped by the staged switch)
+# so a read-only pre-check leaves no untracked file in the source tree. A jar's report goes next to the jar,
+# which is the jar's own default, so nothing is passed. An explicit --out always wins.
 args=("$@")
 has_out=0
 for a in "${args[@]}"; do [[ "$a" == "--out" || "$a" == --out=* ]] && has_out=1; done
 if ((has_out == 0)) && [[ -n "${args[0]:-}" && -d "${args[0]}" ]]; then
   proj="$(cd "${args[0]}" && pwd)"
   mkdir -p "$proj/target"
-  args+=(--out "$proj/target/$(basename "$proj")-versionless-switch-report.json")
+  args+=(--out "$proj/target/$(basename "$proj")-versionless-validation-report.json")
 fi
 
 exec "$java_bin" -jar "$jar" "${args[@]}"

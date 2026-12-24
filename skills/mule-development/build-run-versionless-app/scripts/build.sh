@@ -6,8 +6,11 @@
 #
 # Part of build-run-versionless-app skill.
 #
-# Package a versionless Mule app: `mvn package` drives the Nexus-pulled descriptor-gen +
-# mule-ast binaries (from setup.sh). The mule-maven-plugin resolves, by GAV through Maven Resolver:
+# Package a versionless Mule app: `mvn package` drives the Nexus-pulled mule-ast binary (from setup.sh).
+# Nothing is generated besides the AST: each connector's extension-model.json + dsl.json + schema.xsd
+# are staged verbatim from its bundle on Exchange, and Mule Core is not staged at all (mule-ast and the
+# switch validator carry the built-in core model).
+# The mule-maven-plugin resolves, by GAV through Maven Resolver:
 #   - the switch VALIDATOR jar (the validate-phase gate) from PUBLIC MuleSoft Nexus (releases);
 #   - each CONNECTOR bundle declared in project-manifest.json (by groupId:artifactId, with NO
 #     version pinned) from Anypoint EXCHANGE — by default the qax facade, newest SNAPSHOT.
@@ -20,7 +23,7 @@
 #                  <packaging>mule-application-versionless</packaging>). Defaults to CWD.
 #
 # Env overrides:
-#   VERSIONLESS_VALIDATOR_VERSION  validator release to gate with (default 0.1.0).
+#   VERSIONLESS_VALIDATOR_VERSION  validator release to gate with (default: the plugin resolves RELEASE through your settings.xml mirrors).
 #   VERSIONLESS_VALIDATOR_REPO     validator repo base URL (default public MuleSoft releases).
 #   CONNECTOR_REPOSITORY_URL / CONNECTOR_REPOSITORY_IDS / CONNECTOR_VERSION_STRATEGY
 #                        connector source. Default: the qax Anypoint Exchange facade
@@ -45,17 +48,21 @@ if [ ! -f "${PROJECT_DIR}/pom.xml" ]; then
   exit 1
 fi
 
-# The build binaries live in the cache setup.sh populated; re-locate them here.
+# The build binary lives in the cache setup.sh populated; re-locate it here.
 TOOLS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/mule-versionless/build-run-tools"
-DGEN="$(find "${TOOLS_CACHE}" -type f -name descriptor-gen 2>/dev/null | head -1 || true)"
 MAST="$(find "${TOOLS_CACHE}" -type f -name mule-ast 2>/dev/null | head -1 || true)"
-if [ -z "${DGEN}" ] || [ -z "${MAST}" ]; then
-  echo "ERROR: descriptor-gen / mule-ast not found under ${TOOLS_CACHE} — run scripts/setup.sh first." >&2
+if [ -z "${MAST}" ]; then
+  echo "ERROR: mule-ast not found under ${TOOLS_CACHE} — run scripts/setup.sh first." >&2
   exit 1
 fi
 
-VALIDATOR_VERSION="${VERSIONLESS_VALIDATOR_VERSION:-0.1.0}"
 VALIDATOR_REPO="${VERSIONLESS_VALIDATOR_REPO:-https://repository.mulesoft.org/nexus/content/repositories/releases}"
+# The plugin defaults switchValidatorVersion to RELEASE and resolves it through the settings.xml mirrors,
+# so pass the version only when the caller pins one. Never guess a version here: a failed lookup must not
+# silently gate the build with an older validator.
+VALIDATOR_VERSION="${VERSIONLESS_VALIDATOR_VERSION:-}"
+VALIDATOR_ARGS=()
+if [ -n "${VALIDATOR_VERSION}" ]; then VALIDATOR_ARGS=("-DswitchValidatorVersion=${VALIDATOR_VERSION}"); fi
 
 SETTINGS_ARG=()
 # Connectors resolve from Anypoint Exchange by the groupId:artifactId each project-manifest.json
@@ -77,17 +84,18 @@ if [ -n "${MAVEN_SETTINGS:-}" ]; then
 fi
 
 echo "==> Packaging ${PROJECT_DIR}"
-echo "    descriptor-gen:  ${DGEN}"
 echo "    mule-ast:        ${MAST}"
-echo "    validator:       ${VALIDATOR_VERSION} from ${VALIDATOR_REPO}"
+echo "    validator:       ${VALIDATOR_VERSION:-RELEASE (plugin default)} from ${VALIDATOR_REPO}"
 echo "    connectors:      ${CONNECTOR_REPOSITORY_URL} (${CONNECTOR_VERSION_STRATEGY})"
 
+# Keep a copy of the Maven log (outside target/, which `clean` wipes) to check that the switch gate ran.
+BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/versionless-build.XXXXXX")"
+trap 'rm -f "${BUILD_LOG}"' EXIT
 ( cd "${PROJECT_DIR}" && mvn clean package ${SETTINGS_ARG[@]+"${SETTINGS_ARG[@]}"} \
-    -DdescriptorGenBinary="${DGEN}" \
     -DmuleAstBinary="${MAST}" \
-    -DswitchValidatorVersion="${VALIDATOR_VERSION}" \
+    ${VALIDATOR_ARGS[@]+"${VALIDATOR_ARGS[@]}"} \
     -DswitchValidatorRepositoryUrl="${VALIDATOR_REPO}" \
-    ${CONNECTOR_ARGS[@]+"${CONNECTOR_ARGS[@]}"} )
+    ${CONNECTOR_ARGS[@]+"${CONNECTOR_ARGS[@]}"} ) 2>&1 | tee "${BUILD_LOG}"
 
 JAR="$(ls -1 "${PROJECT_DIR}"/target/*-mule-application-versionless.jar 2>/dev/null | head -1 || true)"
 if [ -z "${JAR}" ]; then
@@ -98,6 +106,12 @@ fi
 
 echo ""
 echo "Built: ${JAR}"
+if grep -q 'Validating versionless switchability' "${BUILD_LOG}"; then
+  echo "       switch gate ran (validate-switch goal)  ✓"
+else
+  echo "WARNING: the switch gate did NOT run: this mule-maven-plugin build has no validate-switch goal," >&2
+  echo "         so -DswitchValidatorVersion was ignored. Use a plugin build that includes it." >&2
+fi
 # Capture the listing first: piping unzip straight into `grep -q` lets grep close the
 # pipe on the first match, and under `set -o pipefail` unzip's SIGPIPE fails the check.
 listing="$(unzip -l "${JAR}")"

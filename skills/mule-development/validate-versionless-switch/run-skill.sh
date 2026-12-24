@@ -49,11 +49,11 @@ jq -e "$tool_uses | select(.name==\"Skill\" and (.input.skill | endswith(\"valid
 
 # The agent picks the report path; take its --out, else the validator default.
 out="$(jq -r "$tool_uses | .input.command // empty | select(contains(\"validate.sh\")) | capture(\"--out[ =]+\\\"?(?<p>[^\\\" ;&]+)\").p" "$transcript" | tail -1)"
-report="${out:-$project/$(basename "$project")-versionless-switch-report.json}"
+report="${out:-$project/target/$(basename "$project")-versionless-validation-report.json}"
 [[ "$report" = /* ]] || report="$project/$report"
 echo
 if [[ -f "$report" ]]; then
-  "$(dirname "${BASH_SOURCE[0]}")/show-report.sh" "$report"
+  jq . "$report"
 else
   echo "no report at $report"
 fi

@@ -227,6 +227,136 @@ class ProvisioningTests(unittest.TestCase):
             '--administrator-account', '111111111111', '--external-id', 'test-id', '--scanners', 'bedrock',
             '--permission-model', 'SERVICE_MANAGED', '--ous', 'r-abcd', '--auto-enroll'])
 
+    def validate_api_gateway(self, http_error=None, http_items=(), rest_items=(), extra=()):
+        args = setup.parser().parse_args(['validate', '--region', 'us-east-1', '--hub-account', '111111111111',
+            '--accounts', '222222222222', '--external-id', 'test-id', '--scanners', 'api-gateway', *extra])
+        calls = []
+        class Fake:
+            def __init__(self, a=None, env=None): self.args = args
+            def run(self, *cmd, **kw):
+                calls.append(cmd)
+                if cmd[0] == 'sts' and cmd[1] == 'assume-role':
+                    return {'Credentials': {'AccessKeyId': 'a', 'SecretAccessKey': 'b', 'SessionToken': 'c'}}
+                if cmd[:2] == ('sts', 'get-caller-identity'):
+                    return {'Account': '222222222222', 'Arn': 'arn:aws:sts::222222222222:assumed-role/Spoke/s'}
+                if cmd[0] == 'apigateway':
+                    return {'items': list(rest_items)}
+                if cmd[0] == 'apigatewayv2':
+                    if http_error: raise setup.AwsError(http_error)
+                    return {'Items': list(http_items)}
+                raise AssertionError(cmd)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(setup, 'Aws', Fake), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                setup.validate(Fake())
+                error = None
+            except setup.AwsError as e:
+                error = e
+        return calls, out.getvalue(), err.getvalue(), error
+
+    def test_validate_reports_rest_and_http_api_access_separately(self):
+        calls, out, err, error = self.validate_api_gateway(rest_items=[{}], http_items=[{'ProtocolType': 'HTTP'}] * 2)
+        self.assertIsNone(error)
+        self.assertIn(('apigateway', 'get-rest-apis'), calls)
+        self.assertIn(('apigatewayv2', 'get-apis'), calls)
+        self.assertIn('api-gateway: 1 resources', out)
+        self.assertIn('api-gateway-http: 2 resources', out)
+
+    def test_validate_fails_clearly_when_only_http_api_access_is_missing(self):
+        _, out, err, error = self.validate_api_gateway(rest_items=[{}], http_error='AccessDeniedException: not authorized')
+        self.assertIn('api-gateway: 1 resources', out)
+        self.assertIn('FAILED 222222222222: api-gateway HTTP API access failed (apigatewayv2 get-apis): AccessDeniedException', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_require_nonempty_still_reports_http_access_when_rest_is_empty(self):
+        _, _, err, error = self.validate_api_gateway(http_error='AccessDeniedException: not authorized', extra=['--require-nonempty'])
+        self.assertIn('api-gateway HTTP API access failed (apigatewayv2 get-apis): AccessDeniedException', err)
+        self.assertNotIn('No api-gateway fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_require_nonempty_names_every_empty_list(self):
+        _, out, err, error = self.validate_api_gateway(extra=['--require-nonempty'])
+        self.assertIn('api-gateway: 0 resources', out)
+        self.assertIn('api-gateway-http: 0 resources', out)
+        self.assertIn('No api-gateway and api-gateway-http fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_require_nonempty_fails_when_only_http_is_empty(self):
+        _, _, err, error = self.validate_api_gateway(rest_items=[{}], extra=['--require-nonempty'])
+        self.assertIn('No api-gateway-http fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_require_nonempty_fails_when_only_rest_is_empty(self):
+        _, out, err, error = self.validate_api_gateway(http_items=[{'ProtocolType': 'HTTP'}], extra=['--require-nonempty'])
+        self.assertIn('api-gateway-http: 1 resources', out)
+        self.assertIn('No api-gateway fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_does_not_count_websocket_apis_as_http(self):
+        _, out, err, error = self.validate_api_gateway(rest_items=[{}], http_items=[{'ProtocolType': 'WEBSOCKET'}], extra=['--require-nonempty'])
+        self.assertIn('api-gateway-http: 0 resources', out)
+        self.assertIn('No api-gateway-http fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_gateway_types_default_to_rest_and_http(self):
+        params = setup.spoke_parameters(self.base())
+        self.assertEqual('true', params['EnableApiGatewayRest'])
+        self.assertEqual('true', params['EnableApiGatewayHttp'])
+
+    def test_gateway_types_select_one_type(self):
+        rest = setup.spoke_parameters(self.base('--gateway-types', 'rest'))
+        self.assertEqual(('true', 'false'), (rest['EnableApiGatewayRest'], rest['EnableApiGatewayHttp']))
+        http = setup.spoke_parameters(self.base('--gateway-types', 'http'))
+        self.assertEqual(('false', 'true'), (http['EnableApiGatewayRest'], http['EnableApiGatewayHttp']))
+
+    def test_gateway_types_rejects_unknown_empty_and_duplicate_values(self):
+        for value in ('websocket', 'rest,websocket', '', 'rest,rest'):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.base('--gateway-types', value)
+
+    def test_spoke_template_scopes_apigateway_get_to_the_selected_types(self):
+        template = json.loads((Path(__file__).parent / 'spoke-role.json').read_text())
+        statements = template['Resources']['ApiGatewayPolicy']['Properties']['PolicyDocument']['Statement']
+        read = statements[0]
+        self.assertEqual(['apigateway:GET'], read['Action'])
+        # REST selected keeps the original wildcard so existing setups are unchanged.
+        self.assertEqual(['ApiGatewayRest', '*'], read['Resource']['Fn::If'][:2])
+        # HTTP only grants the HTTP API and custom domain paths.
+        self.assertEqual(['arn:${AWS::Partition}:apigateway:*::/apis*', 'arn:${AWS::Partition}:apigateway:*::/domainnames*'],
+                         [item['Fn::Sub'] for item in read['Resource']['Fn::If'][2]])
+        # REST only keeps the wildcard but denies the HTTP API path.
+        condition, deny, absent = statements[2]['Fn::If']
+        self.assertEqual('ApiGatewayRestOnly', condition)
+        self.assertEqual(('Deny', ['apigateway:GET']), (deny['Effect'], deny['Action']))
+        self.assertEqual(['arn:${AWS::Partition}:apigateway:*::/apis*'], [item['Fn::Sub'] for item in deny['Resource']])
+        self.assertEqual({'Ref': 'AWS::NoValue'}, absent)
+        self.assertEqual('true', template['Parameters']['EnableApiGatewayRest']['Default'])
+        self.assertEqual('true', template['Parameters']['EnableApiGatewayHttp']['Default'])
+
+    def test_validate_rest_only_skips_http_and_ignores_missing_http_apis(self):
+        calls, out, err, error = self.validate_api_gateway(rest_items=[{}], extra=['--gateway-types', 'rest', '--require-nonempty'])
+        self.assertIsNone(error)
+        self.assertNotIn(('apigatewayv2', 'get-apis'), calls)
+        self.assertIn('api-gateway: 1 resources', out)
+        self.assertNotIn('api-gateway-http', out)
+
+    def test_validate_http_only_skips_rest_and_ignores_missing_rest_apis(self):
+        calls, out, err, error = self.validate_api_gateway(http_items=[{'ProtocolType': 'HTTP'}], extra=['--gateway-types', 'http', '--require-nonempty'])
+        self.assertIsNone(error)
+        self.assertNotIn(('apigateway', 'get-rest-apis'), calls)
+        self.assertIn('api-gateway-http: 1 resources', out)
+        self.assertNotIn('api-gateway: ', out)
+
+    def test_validate_rest_only_require_nonempty_still_fails_without_rest_apis(self):
+        _, _, err, error = self.validate_api_gateway(http_items=[{'ProtocolType': 'HTTP'}], extra=['--gateway-types', 'rest', '--require-nonempty'])
+        self.assertIn('No api-gateway fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_http_only_require_nonempty_still_fails_without_http_apis(self):
+        _, _, err, error = self.validate_api_gateway(rest_items=[{}], extra=['--gateway-types', 'http', '--require-nonempty'])
+        self.assertIn('No api-gateway-http fixtures discovered', err)
+        self.assertIsNotNone(error)
+
     def test_auto_stackset_targets_root_without_account_filter(self):
         args = self.auto_stackset_args()
         targets = setup.target_arguments(args, [])

@@ -12,6 +12,7 @@ import time
 
 DIRECTORY = Path(__file__).resolve().parent
 SCANNERS = {"bedrock": "Bedrock", "agentcore": "AgentCore", "agentcore-mcp": "AgentCoreMcp", "api-gateway": "ApiGateway"}
+GATEWAY_TYPES = {"rest": "Rest", "http": "Http"}
 
 
 def csv(value):
@@ -39,6 +40,13 @@ def scanners(value):
     values = csv(value)
     if set(values) - SCANNERS.keys():
         raise argparse.ArgumentTypeError("Scanners: " + ",".join(SCANNERS))
+    return values
+
+
+def gateway_types(value):
+    values = csv(value)
+    if set(values) - GATEWAY_TYPES.keys():
+        raise argparse.ArgumentTypeError("Gateway types: " + ",".join(GATEWAY_TYPES))
     return values
 
 
@@ -96,7 +104,8 @@ class Aws:
 def spoke_parameters(args):
     return {"HubRoleArn": f"arn:aws:iam::{args.hub_account}:role/{args.hub_role_name}",
             "SpokeRoleName": args.spoke_role_name, "ExternalId": args.external_id,
-            **{"Enable" + name: str(key in args.scanners).lower() for key, name in SCANNERS.items()}}
+            **{"Enable" + name: str(key in args.scanners).lower() for key, name in SCANNERS.items()},
+            **{"EnableApiGateway" + name: str(key in args.gateway_types).lower() for key, name in GATEWAY_TYPES.items()}}
 
 
 def wait_operation(aws, operation_id):
@@ -353,10 +362,26 @@ def validate(aws):
                     "agentcore-mcp": (("bedrock-agentcore-control", "list-agent-runtimes"), "agentRuntimes"),
                     "api-gateway": (("apigateway", "get-rest-apis"), "items"),
                 }[scanner]
-                resources = client.run(*command).get(field, [])
-                print(f"{account} {args.region} {scanner}: {len(resources)} resources; identity={identity['Arn']}")
-                if args.require_nonempty and not resources:
-                    raise AwsError(f"No {scanner} fixtures discovered")
+                empty = []
+                if scanner != "api-gateway" or "rest" in args.gateway_types:
+                    resources = client.run(*command).get(field, [])
+                    print(f"{account} {args.region} {scanner}: {len(resources)} resources; identity={identity['Arn']}")
+                    if not resources:
+                        empty.append(scanner)
+                if scanner == "api-gateway" and "http" in args.gateway_types:
+                    # HTTP (v2) APIs use a separate API and IAM path from REST APIs, so check them on their own.
+                    # List before the non-empty check so an empty REST list cannot hide HTTP access errors.
+                    try:
+                        # get-apis also returns WebSocket APIs, which the scanner does not discover.
+                        http_apis = [api for api in client.run("apigatewayv2", "get-apis").get("Items", [])
+                                     if api.get("ProtocolType") == "HTTP"]
+                    except AwsError as error:
+                        raise AwsError(f"api-gateway HTTP API access failed (apigatewayv2 get-apis): {error}")
+                    print(f"{account} {args.region} api-gateway-http: {len(http_apis)} resources; identity={identity['Arn']}")
+                    if not http_apis:
+                        empty.append("api-gateway-http")
+                if args.require_nonempty and empty:
+                    raise AwsError(f"No {' and '.join(empty)} fixtures discovered")
         except AwsError as error:
             failures.append(account)
             print(f"FAILED {account}: {error}", file=sys.stderr)
@@ -415,6 +440,8 @@ for examples, prerequisites, cleanup, and validation limitations.
             p.add_argument("--external-id", type=external_id, required=True, help="Customer-specific External ID; use the same value throughout setup and in the scanner connection")
         if cmd in {"spoke", "stackset", "validate"}:
             p.add_argument("--scanners", type=scanners, required=True, help="Comma-separated selections: bedrock, agentcore, agentcore-mcp, api-gateway")
+            p.add_argument("--gateway-types", type=gateway_types, default="rest,http",
+                           help="API Gateway types for api-gateway: rest, http or rest,http (default: rest,http)")
         if cmd in {"hub", "bootstrap-admin", "stackset", "remove-instances", "teardown", "validate"}:
             account_help = "Exact comma-separated list of current instance account IDs; omit only for an empty StackSet" if cmd == "teardown" else "Comma-separated 12-digit target account IDs; omit with --auto-enroll"
             p.add_argument("--accounts", type=accounts, required=cmd not in {"hub", "stackset", "teardown"}, help=account_help)

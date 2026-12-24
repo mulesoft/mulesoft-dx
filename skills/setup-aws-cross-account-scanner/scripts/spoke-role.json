@@ -47,6 +47,22 @@
         "true",
         "false"
       ]
+    },
+    "EnableApiGatewayRest": {
+      "Type": "String",
+      "Default": "true",
+      "AllowedValues": [
+        "true",
+        "false"
+      ]
+    },
+    "EnableApiGatewayHttp": {
+      "Type": "String",
+      "Default": "true",
+      "AllowedValues": [
+        "true",
+        "false"
+      ]
     }
   },
   "Conditions": {
@@ -80,6 +96,36 @@
           "Ref": "EnableApiGateway"
         },
         "true"
+      ]
+    },
+    "ApiGatewayRest": {
+      "Fn::Equals": [
+        {
+          "Ref": "EnableApiGatewayRest"
+        },
+        "true"
+      ]
+    },
+    "ApiGatewayHttp": {
+      "Fn::Equals": [
+        {
+          "Ref": "EnableApiGatewayHttp"
+        },
+        "true"
+      ]
+    },
+    "ApiGatewayRestOnly": {
+      "Fn::And": [
+        {
+          "Condition": "ApiGatewayRest"
+        },
+        {
+          "Fn::Not": [
+            {
+              "Condition": "ApiGatewayHttp"
+            }
+          ]
+        }
       ]
     }
   },
@@ -255,11 +301,49 @@
             {
               "Effect": "Allow",
               "Action": [
-                "apigateway:GET",
+                "apigateway:GET"
+              ],
+              "Resource": {
+                "Fn::If": [
+                  "ApiGatewayRest",
+                  "*",
+                  [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:apigateway:*::/apis*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:apigateway:*::/domainnames*"
+                    }
+                  ]
+                ]
+              }
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
                 "route53:ListHealthChecks",
                 "wafv2:GetWebACLForResource"
               ],
               "Resource": "*"
+            },
+            {
+              "Fn::If": [
+                "ApiGatewayRestOnly",
+                {
+                  "Effect": "Deny",
+                  "Action": [
+                    "apigateway:GET"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:apigateway:*::/apis*"
+                    }
+                  ]
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
             }
           ]
         }

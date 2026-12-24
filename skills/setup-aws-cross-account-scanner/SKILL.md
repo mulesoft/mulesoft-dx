@@ -3,7 +3,7 @@ name: setup-aws-cross-account-scanner
 description: >-
   Set up AWS IAM hub and spoke roles for MuleSoft cross-account scanning of
   Bedrock agents, AgentCore agents, AgentCore Runtime MCP servers, and API Gateway
-  REST APIs. TRIGGER when: the user asks to set up AWS hub/spoke scanning roles,
+  REST and HTTP APIs. TRIGGER when: the user asks to set up AWS hub/spoke scanning roles,
   deploy scanner CloudFormation stacks or StackSets, enable Organizations
   discovery or automatic spoke enrollment, validate AWS role access, or tear down
   this AWS setup. DO NOT TRIGGER when: the user only wants to create or configure
@@ -30,7 +30,7 @@ connection access several AWS accounts and regions through IAM roles:
 This skill provisions those roles with the bundled Python CLI and CloudFormation
 templates. The four scanner selections are `bedrock`, `agentcore`,
 `agentcore-mcp`, and `api-gateway`. AgentCore MCP means **MCP servers hosted on
-AgentCore Runtime**, not AgentCore Gateway. API Gateway means REST APIs.
+AgentCore Runtime**, not AgentCore Gateway. API Gateway means REST APIs and HTTP (v2) APIs.
 
 Use the existing scripts rather than reconstructing IAM policies or generating
 replacement provisioning code. Read [the setup guide](https://dev-portal.mulesoft.com/skills/setup-aws-cross-account-scanner/references/setup-guide.md)
@@ -82,7 +82,8 @@ relative to its own location.
 
 ### 1. Establish the account scope and deployment mode
 
-Collect the scanner selections, hub account ID, existing scanner principal ARN,
+Collect the scanner selections (for `api-gateway`, also whether to scan REST APIs,
+HTTP APIs or both; default both), hub account ID, existing scanner principal ARN,
 spoke account IDs or organization scope, AWS CLI deployment profiles, deployment
 region, role names, and External ID. Reuse values already provided. Credentials
 stay in the customer's local AWS configuration; ask for profile names rather
@@ -149,8 +150,8 @@ find an account before its role is ready.
 ### 4. Validate AWS access and provide scanner connection values
 
 Use the **scanner identity's** local credentials for `validate`, with the same
-hub role, spoke role name, External ID, accounts and scanner selections. See the
-guide's validation example. This checks the role chain and selected AWS list
+hub role, spoke role name, External ID, accounts, scanner selections and
+`--gateway-types`. See the guide's validation example. This checks the role chain and selected AWS list
 APIs; `--require-nonempty` also rejects empty resource lists. This command requires
 explicit `--accounts`, even when planning to use discovery in the scanner. It
 does not exercise Organizations discovery or automatic enrollment.

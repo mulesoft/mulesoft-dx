@@ -15,8 +15,9 @@
 //            doc, xsi, mule, ee) must have a matching <dependency> in pom.xml
 //            whose <artifactId> contains the prefix as a token.
 //   [A-XSD]  Canonical XSD URL shape. xsi:schemaLocation pairs must use
-//            mule-<prefix>.xsd (with exceptions for mule.xsd → core and
-//            mule-ee.xsd → ee/core).
+//            mule-<prefix>.xsd (with exceptions for mule.xsd → core,
+//            mule-ee.xsd → ee/core, and namespaces that already start with
+//            mule-, such as mule-apikit → mule-apikit.xsd).
 //
 // Usage:
 //   node scripts/validate_before_build.mjs [<project-dir>]
@@ -358,7 +359,10 @@ for (const { path, lines } of flowSources) {
                 const idx = uri.lastIndexOf(marker);
                 if (idx !== -1) {
                     const suffix = uri.slice(idx + marker.length);
-                    if (suffix.length > 0) expectedTail = `mule-${suffix}.xsd`;
+                    // Some modules already carry the prefix in their namespace, e.g.
+                    // /schema/mule/mule-apikit ships mule-apikit.xsd (issue #239).
+                    if (suffix.startsWith('mule-')) expectedTail = `${suffix}.xsd`;
+                    else if (suffix.length > 0) expectedTail = `mule-${suffix}.xsd`;
                 }
             }
             if (expectedTail === null) continue;

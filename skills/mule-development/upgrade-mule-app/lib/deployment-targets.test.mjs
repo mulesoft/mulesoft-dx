@@ -447,3 +447,19 @@ test('deployment_decisions: validate and record, quoting-proof; bad input writes
   }
   assert.equal(readFileSync(join(dir, 'tmp/upgrade-targets.json'), 'utf8'), before);
 }));
+
+test('pre-release target (4.9.25-rc1): older tags are stale, not "newer"; genuinely newer still is', () => {
+  const text = pom('', `          <runtimeFabricDeployment><muleVersion>4.9.16:4-java17</muleVersion></runtimeFabricDeployment>
+          <runtimeFabricDeployment><muleVersion>4.9.16:4</muleVersion></runtimeFabricDeployment>
+          <runtimeFabricDeployment><muleVersion>4.9.26:1-java17</muleVersion></runtimeFabricDeployment>
+          <runtimeFabricDeployment><muleVersion>4.9.25:1-java17</muleVersion></runtimeFabricDeployment>
+          <armDeployment><muleVersion>4.9.25-rc1</muleVersion></armDeployment>`);
+  const [old, oldJ8, newer, sameCore, exact] = classifyWith(text, '4.9.25-rc1', '17');
+  assert.equal(old.status, 'stale');
+  assert.match(old.reason, /asks for 4\.9\.16, target is 4\.9\.25-rc1/);
+  assert.equal(oldJ8.status, 'stale');
+  assert.doesNotMatch(oldJ8.reason, /newer/);
+  assert.equal(newer.status, 'newer');
+  assert.equal(sameCore.status, 'stale'); // GA tag vs RC target: not silently "aligned"
+  assert.equal(exact.status, 'unknown'); // a pre-release isn't a recognized tag format — never edited
+});

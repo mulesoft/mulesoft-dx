@@ -2172,10 +2172,12 @@ export function parseDeploymentVersion(v) {
 
 const _isImageTarget = (el) => el === 'cloudhub2Deployment' || el === 'runtimeFabricDeployment';
 
-/** Numeric dotted compare: <0, 0, >0 (missing parts count as 0). */
+/** Numeric dotted compare: <0, 0, >0 (missing parts count as 0). A pre-release suffix
+ *  (`4.9.25-rc1`) is ignored for ordering — only the numeric core is compared. */
 function _cmpDotted(a, b) {
-  const x = String(a).split('.').map(Number);
-  const y = String(b).split('.').map(Number);
+  const num = (v) => String(v).split('.').map((n) => parseInt(n, 10) || 0);
+  const x = num(a);
+  const y = num(b);
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     const d = (x[i] || 0) - (y[i] || 0);
     if (d) return d;
@@ -2229,7 +2231,8 @@ export function classifyDeploymentTarget(d, targetMule, targetJava) {
   const hintRm = `copy the exact value from Runtime Manager's runtime-version dropdown for that target, or from the runtime release notes`;
   const versionProblem = () => {
     const c = _cmpDotted(p.version, targetMule);
-    if (c > 0) newer.push(`asks for ${p.version}, newer than the target ${targetMule}`);
+    if (c === 0 && p.version !== targetMule) problems.push(`asks for ${p.version}, target is ${targetMule}`);
+    else if (c > 0) newer.push(`asks for ${p.version}, newer than the target ${targetMule}`);
     else if (c < 0) problems.push(`asks for ${p.version}, target is ${targetMule}`);
   };
 

@@ -98,7 +98,7 @@ test('classify: Java and line mismatches, bare version on image targets, Edge hi
   assert.equal(ch1.status, 'stale');
   assert.equal(ch1.suggestion.value, '4.9-java17'); // fully derivable
   assert.equal(ch2bare.status, 'stale');
-  assert.match(ch2bare.reason, /defaults to Edge \+ Java 8/);
+  assert.match(ch2bare.reason, /defaults to Java 8 unless <javaVersion>/);
   assert.equal(ch2java.status, 'aligned');
   assert.match(rtfEdge.suggestion.hint, /Edge/);
   assert.equal(rtfEdge.suggestion.template, '4.9.22:<build>e-java17');
@@ -138,7 +138,7 @@ test('validateDeploymentValue: flags off-target / unusual values, passes good on
   assert.deepEqual(validateDeploymentValue('4.9-java17', 'cloudHubDeployment', '4.9.22', '17'), []);
   assert.match(validateDeploymentValue('4.9.21:3-java17', 'runtimeFabricDeployment', '4.9.22', '17')[0], /asks for 4\.9\.21/);
   assert.match(validateDeploymentValue('4.9.22:3-java11', 'runtimeFabricDeployment', '4.9.22', '17')[0], /Java 11/);
-  assert.match(validateDeploymentValue('4.9.22', 'cloudhub2Deployment', '4.9.22', '17')[0], /Edge \+ Java 8/);
+  assert.match(validateDeploymentValue('4.9.22', 'cloudhub2Deployment', '4.9.22', '17')[0], /defaults to Java 8/);
   assert.match(validateDeploymentValue('latest', 'cloudhub2Deployment', '4.9.22', '17')[0], /not a recognized/);
 });
 
@@ -217,7 +217,7 @@ test('edit: ${app.runtime} is never overwritten; conflicting values for a shared
 
 test('editPomRuntime no-op still surfaces WARN-only changes (regression: they used to be dropped)', () => withDir((dir) => {
   const p = join(dir, 'pom.xml');
-  writeFileSync(p, pom('    <mule.maven.plugin.version>4.3.0</mule.maven.plugin.version>'.replace('4.9.16', '4.9.22'), `          <cloudHubDeployment>
+  writeFileSync(p, pom('    <mule.maven.plugin.version>4.3.0</mule.maven.plugin.version>', `          <cloudHubDeployment>
             <muleVersion>4.9-java17</muleVersion>
             <properties><maven.compiler.release>8</maven.compiler.release></properties>
           </cloudHubDeployment>`).replace('<app.runtime>4.9.16</app.runtime>', '<app.runtime>4.9.22</app.runtime>'));
@@ -250,4 +250,200 @@ test('scripts: detect_deployment_targets → operator decisions → apply_runtim
   const dep = res.applied.find((x) => x.scope === 'deployment-targets');
   assert.equal(dep.status, 'applied');
   assert.ok(!dep.changes.some((c) => c.startsWith('WARN')));
+}));
+
+// ── review follow-ups ────────────────────────────────────────────────────────
+const classifyWith = (text, mule = '4.9.22', java = '17') => findDeploymentTargets(text).map((d) => classifyDeploymentTarget(d, mule, java));
+const tmpPom = (dir, text) => { const p = join(dir, 'pom.xml'); writeFileSync(p, text); return p; };
+
+test('chains: ${mv} → ${app.runtime} is aligned and never overwritten; ${app.runtime}:BUILD is version-aligned', () => withDir((dir) => {
+  const text = pom('    <mv>${app.runtime}</mv>\n    <rtf>${app.runtime}:3-java17</rtf>\n    <rtf8>${app.runtime}:3-java8</rtf8>', `          <cloudhub2Deployment><muleVersion>\${mv}</muleVersion></cloudhub2Deployment>
+          <runtimeFabricDeployment><muleVersion>\${rtf}</muleVersion></runtimeFabricDeployment>
+          <runtimeFabricDeployment><muleVersion>\${rtf8}</muleVersion></runtimeFabricDeployment>`);
+  const [a, b, c] = classifyWith(text);
+  assert.equal(a.status, 'aligned');
+  assert.equal(b.status, 'aligned');
+  assert.match(b.reason, /build number can't be verified/);
+  assert.equal(c.status, 'stale');
+  const p = tmpPom(dir, text);
+  const log = [];
+  editDeploymentMuleVersions(p, [{ id: 'cloudhub2Deployment#1', decision: 'set', to: '4.9.22:3-java17' }], '4.9.22', '17', log);
+  assert.match(readFileSync(p, 'utf8'), /<mv>\$\{app\.runtime\}<\/mv>/); // link not severed
+  assert.ok(log[0].changes.some((c2) => /follows \$\{app\.runtime\} — not overwritten/.test(c2)));
+}));
+
+test('chains: a write goes to the property holding the literal, not the intermediate link', () => withDir((dir) => {
+  const text = pom('    <mv>${base}</mv>\n    <base>4.9.16:4</base>', `          <runtimeFabricDeployment><muleVersion>\${mv}</muleVersion></runtimeFabricDeployment>`);
+  const [d] = findDeploymentTargets(text);
+  assert.equal(d.resolved, '4.9.16:4');
+  assert.equal(d.writeProperty, 'base');
+  const p = tmpPom(dir, text);
+  editDeploymentMuleVersions(p, [{ id: d.id, decision: 'set', to: '4.9.22:3-java17' }], '4.9.22', '17', []);
+  const after = readFileSync(p, 'utf8');
+  assert.match(after, /<mv>\$\{base\}<\/mv>/);
+  assert.match(after, /<base>4\.9\.22:3-java17<\/base>/);
+}));
+
+test('chains: a broken link is unresolved and names it; a cycle does not hang', () => {
+  const [a, b] = classifyWith(pom('    <mv>${nope}</mv>\n    <x>${y}</x>\n    <y>${x}</y>', `          <runtimeFabricDeployment><muleVersion>\${mv}</muleVersion></runtimeFabricDeployment>
+          <runtimeFabricDeployment><muleVersion>\${x}</muleVersion></runtimeFabricDeployment>`));
+  assert.equal(a.status, 'unresolved');
+  assert.match(a.reason, /\$\{nope\} \(reached via \$\{mv\}\).*parent POM/);
+  assert.equal(b.status, 'unresolved');
+});
+
+test('profiles: top-level property wins, then the tag\'s own profile; another profile\'s property is invisible', () => withDir((dir) => {
+  const text = `<project><properties><app.runtime>4.9.16</app.runtime><top>4.9.16:4</top></properties>
+<profiles>
+  <profile><id>a</id><properties><top>4.9.1:1</top><only.a>4.9.16:7</only.a></properties>
+    <build><plugins><plugin><artifactId>mule-maven-plugin</artifactId><configuration>
+      <runtimeFabricDeployment><muleVersion>\${top}</muleVersion></runtimeFabricDeployment>
+      <cloudhub2Deployment><muleVersion>\${only.a}</muleVersion></cloudhub2Deployment>
+    </configuration></plugin></plugins></build></profile>
+  <profile><id>b</id>
+    <build><plugins><plugin><artifactId>mule-maven-plugin</artifactId><configuration>
+      <cloudhub2Deployment><muleVersion>\${only.a}</muleVersion></cloudhub2Deployment>
+    </configuration></plugin></plugins></build></profile>
+</profiles></project>`;
+  const found = findDeploymentTargets(text);
+  assert.equal(found[0].resolved, '4.9.16:4'); // top-level beats the profile's own
+  assert.equal(found[1].resolved, '4.9.16:7'); // own profile
+  assert.equal(found[2].resolved, null);       // profile a's property is not visible in b
+  const p = tmpPom(dir, text);
+  editDeploymentMuleVersions(p, [{ id: found[0].id, decision: 'set', to: '4.9.22:3-java17' }], '4.9.22', '17', []);
+  const after = readFileSync(p, 'utf8');
+  assert.match(after, /<top>4\.9\.22:3-java17<\/top><\/properties>\s*<profiles>/); // top-level edited
+  assert.match(after, /<top>4\.9\.1:1<\/top>/); // profile copy untouched
+}));
+
+test('semantic tag on a non-CH1 element is stale; a newer tag is `newer`, not prompted, INFO only', () => withDir((dir) => {
+  const text = pom('', `          <runtimeFabricDeployment><muleVersion>4.9-java17</muleVersion></runtimeFabricDeployment>
+          <armDeployment><muleVersion>4.9-java17</muleVersion></armDeployment>
+          <runtimeFabricDeployment><muleVersion>4.9.24:18-java17</muleVersion></runtimeFabricDeployment>
+          <cloudHubDeployment><muleVersion>4.10-java17</muleVersion></cloudHubDeployment>
+          <runtimeFabricDeployment><muleVersion>4.9.24:18-java11</muleVersion></runtimeFabricDeployment>`);
+  const [rtf, arm, newer, newerLine, mixed] = classifyWith(text);
+  assert.equal(rtf.status, 'stale');
+  assert.match(rtf.reason, /CloudHub 1\.0 semantic tag/);
+  assert.match(rtf.suggestion.template, /^4\.9\.22:<build>-java17$/);
+  assert.equal(arm.status, 'stale');
+  assert.equal(arm.suggestion.value, '4.9.22');
+  assert.equal(newer.status, 'newer');
+  assert.equal(newer.suggestion, undefined);
+  assert.equal(newerLine.status, 'newer');
+  assert.equal(mixed.status, 'stale'); // newer version AND wrong Java → a real problem remains
+  const p = tmpPom(dir, text);
+  const log = [];
+  editDeploymentMuleVersions(p, [], '4.9.22', '17', log);
+  const ch = log[0].changes;
+  assert.ok(ch.some((c) => /^INFO: .*4\.9\.24:18-java17.*newer than the target/.test(c)));
+  assert.ok(!ch.some((c) => /^WARN: .*4\.9\.24:18-java17 /.test(c)));
+}));
+
+test('edit: "written as supplied" WARN only when the write happens; empty `to` gets its own WARN', () => withDir((dir) => {
+  const text = pom('    <shared>4.9.16:4</shared>', `          <runtimeFabricDeployment><muleVersion>\${shared}</muleVersion></runtimeFabricDeployment>
+          <runtimeFabricDeployment><muleVersion>\${shared}</muleVersion></runtimeFabricDeployment>
+          <cloudhub2Deployment><muleVersion>\${app.runtime}</muleVersion></cloudhub2Deployment>
+          <armDeployment><muleVersion>4.9.16</muleVersion></armDeployment>`);
+  const p = tmpPom(dir, text);
+  const log = [];
+  editDeploymentMuleVersions(p, [
+    { id: 'runtimeFabricDeployment#1', decision: 'set', to: '4.9.21:3-java11' },
+    { id: 'runtimeFabricDeployment#2', decision: 'set', to: '4.9.20:1-java11' }, // conflicts → not written
+    { id: 'cloudhub2Deployment#1', decision: 'set', to: 'latest' },              // app.runtime → not written
+    { id: 'armDeployment#1', decision: 'set', to: '  ' },                         // empty
+  ], '4.9.22', '17', log);
+  const ch = log[0].changes;
+  assert.ok(ch.some((c) => /^WARN: runtimeFabricDeployment#1: .*asks for 4\.9\.21.*written as supplied/.test(c)));
+  assert.ok(!ch.some((c) => /runtimeFabricDeployment#2: .*written as supplied/.test(c)));
+  assert.ok(ch.some((c) => /runtimeFabricDeployment#2: .*not written/.test(c)));
+  assert.ok(!ch.some((c) => /cloudhub2Deployment#1: .*written as supplied/.test(c)));
+  assert.ok(ch.some((c) => /armDeployment#1: decision 'set' has no value — nothing written/.test(c)));
+}));
+
+test('edit: unknown formats go through `set`; multi-line values, CRLF and pluginManagement are handled', () => withDir((dir) => {
+  const text = pom('', `          <runtimeFabricDeployment>
+            <muleVersion>
+              4.9.16:4
+            </muleVersion>
+          </runtimeFabricDeployment>
+          <cloudhub2Deployment><muleVersion>4.13.0-SNAPSHOT</muleVersion></cloudhub2Deployment>`).replace(/\n/g, '\r\n');
+  const found = findDeploymentTargets(text);
+  assert.equal(found[0].muleVersion, '4.9.16:4');
+  assert.equal(classifyWith(text)[1].status, 'unknown');
+  const p = tmpPom(dir, text);
+  editDeploymentMuleVersions(p, [
+    { id: found[0].id, decision: 'set', to: '4.9.22:3-java17' },
+    { id: found[1].id, decision: 'set', to: '4.9.22:3-java17' },
+  ], '4.9.22', '17', []);
+  const after = readFileSync(p, 'utf8');
+  assert.equal((after.match(/\r\n/g) || []).length, (text.match(/\r\n/g) || []).length - 2); // CRLF elsewhere preserved (the 2 inside the replaced multi-line value go)
+  assert.ok(!/[^\r]\n/.test(after)); // no bare LF introduced
+  assert.equal((after.match(/4\.9\.22:3-java17/g) || []).length, 2);
+  assert.ok(!/SNAPSHOT/.test(after));
+
+  const managed = `<project><build><pluginManagement><plugins><plugin><artifactId>mule-maven-plugin</artifactId><configuration>
+    <runtimeFabricDeployment><muleVersion>4.9.16:4</muleVersion></runtimeFabricDeployment></configuration></plugin></plugins></pluginManagement></build></project>`;
+  assert.equal(findDeploymentTargets(managed).length, 1);
+}));
+
+test('validateDeploymentValue: semantic branch', () => {
+  assert.match(validateDeploymentValue('4.9-java17', 'runtimeFabricDeployment', '4.9.22', '17')[0], /CloudHub 1\.0 semantic tag/);
+  assert.deepEqual(validateDeploymentValue('4.9-java17', 'cloudHubDeployment', '4.9.22', '17'), []);
+  assert.match(validateDeploymentValue('4.8-java17', 'cloudHubDeployment', '4.9.22', '17')[0], /tracks 4\.8/);
+  assert.match(validateDeploymentValue('4.9-java8', 'cloudHubDeployment', '4.9.22', '17')[0], /Java 8/);
+});
+
+function spawnScript(dir, script, args, { input, env } = {}) {
+  try {
+    const out = execFileSync('node', [join(SKILL_DIR, 'scripts', script), ...args], { cwd: dir, encoding: 'utf8', input, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    return { code: 0, out };
+  } catch (e) { return { code: e.status, out: e.stdout, err: e.stderr }; }
+}
+const seed = (dir, extraPom = '') => {
+  mkdirSync(join(dir, 'tmp'));
+  writeFileSync(join(dir, 'pom.xml'), extraPom || pom('', `          <runtimeFabricDeployment><muleVersion>4.9.16:4</muleVersion></runtimeFabricDeployment>
+          <cloudHubDeployment><muleVersion>4.9-java17</muleVersion></cloudHubDeployment>`));
+  writeFileSync(join(dir, 'tmp/upgrade-targets.json'), JSON.stringify({ mule: { to: '4.9.22' }, java: { to: '17' } }));
+};
+
+test('detect script: exit 1 on missing inputs and on a failed write; env paths resolve against projectDir; <parent> noted', () => withDir((dir) => {
+  assert.equal(spawnScript(dir, 'detect_deployment_targets.mjs', ['.']).code, 1); // nothing there
+  seed(dir);
+  // a path under a regular file cannot be created → write fails → exit 1
+  writeFileSync(join(dir, 'blocker'), 'x');
+  const bad = spawnScript(dir, 'detect_deployment_targets.mjs', ['.'], { env: { DEPLOYMENT_TARGETS_FILE: 'blocker/out.json' } });
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /Failed to write/);
+  // run from a different cwd: relative env paths follow projectDir, not cwd
+  const other = mkdtempSync(join(tmpdir(), 'deploy-cwd-'));
+  try {
+    const ok = execFileSync('node', [join(SKILL_DIR, 'scripts/detect_deployment_targets.mjs'), dir], { cwd: other, encoding: 'utf8', env: { ...process.env, DEPLOYMENT_TARGETS_FILE: 'tmp/custom.json' } });
+    assert.match(ok, /needsDecision=1/);
+    assert.ok(JSON.parse(readFileSync(join(dir, 'tmp/custom.json'), 'utf8')).targets.length === 2);
+  } finally { rmSync(other, { recursive: true, force: true }); }
+  writeFileSync(join(dir, 'pom.xml'), pom('', '').replace('<modelVersion>', '<parent><groupId>g</groupId><artifactId>a</artifactId><version>1</version></parent><modelVersion>'));
+  const withParent = spawnScript(dir, 'detect_deployment_targets.mjs', ['.']);
+  assert.match(withParent.out, /note: pom\.xml declares a <parent>/);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'tmp/deployment-targets.json'), 'utf8')).warnings.length, 1);
+}));
+
+test('deployment_decisions: validate and record, quoting-proof; bad input writes nothing', () => withDir((dir) => {
+  seed(dir);
+  assert.equal(spawnScript(dir, 'detect_deployment_targets.mjs', ['.']).code, 0);
+  const v = spawnScript(dir, 'deployment_decisions.mjs', ['validate', '.'], { input: `runtimeFabricDeployment#1 4.9.21:3-java11\ncloudHubDeployment#1 4.9-java17\n` });
+  const res = JSON.parse(v.out);
+  assert.equal(res[0].warnings.length, 2);
+  assert.deepEqual(res[1].warnings, []);
+  const nasty = `4.9.22:3-java17 ' " \\ $(x)`;
+  const r = spawnScript(dir, 'deployment_decisions.mjs', ['record', '.'], { input: `runtimeFabricDeployment#1 set ${nasty}\ncloudHubDeployment#1 keep\n` });
+  assert.equal(r.code, 0);
+  const saved = JSON.parse(readFileSync(join(dir, 'tmp/upgrade-targets.json'), 'utf8'));
+  assert.deepEqual(saved.deploymentTargets, [{ id: 'runtimeFabricDeployment#1', decision: 'set', to: nasty }, { id: 'cloudHubDeployment#1', decision: 'keep' }]);
+  assert.equal(saved.mule.to, '4.9.22'); // rest of the file preserved
+  const before = readFileSync(join(dir, 'tmp/upgrade-targets.json'), 'utf8');
+  for (const input of ['nope#1 keep\n', 'runtimeFabricDeployment#1 set\n', 'runtimeFabricDeployment#1 maybe\n', '']) {
+    assert.equal(spawnScript(dir, 'deployment_decisions.mjs', ['record', '.'], { input }).code, 1, JSON.stringify(input));
+  }
+  assert.equal(readFileSync(join(dir, 'tmp/upgrade-targets.json'), 'utf8'), before);
 }));

@@ -2003,25 +2003,6 @@ const RE_SEMANTIC = /^(\d+)\.(\d+)(-e)?-java(\d+)$/;
 // Pre-4.5 date-stamped patch: M.m.p-YYYYMMDD
 const RE_DATED = /^(\d+)\.(\d+)\.(\d+)-(\d{8})$/;
 
-/**
- * Project/profile property values (never a plugin's own `<properties>`, never a
- * comment). First declaration wins, which is the project-level one in a normal POM.
- * @param {string} text
- * @returns {Map<string, string>}
- */
-function _buildPropertiesMap(text) {
-  const masked = _maskComments(text);
-  const pluginProps = _pluginPropertiesRanges(text);
-  const map = new Map();
-  for (const pm of masked.matchAll(/<properties>([\s\S]*?)<\/properties>/g)) {
-    if (_inComment(pm.index, pluginProps)) continue;
-    for (const e of pm[1].matchAll(/<([A-Za-z_][\w.\-]*)>([^<]*)<\/\1>/g)) {
-      if (!map.has(e[1])) map.set(e[1], e[2].trim());
-    }
-  }
-  return map;
-}
-
 /** `<profile>` ranges with their `<id>`, from the comment-masked text. */
 function _profileRanges(masked) {
   const out = [];
@@ -2029,6 +2010,65 @@ function _profileRanges(masked) {
     out.push({ start: m.index, end: m.index + m[0].length, id: _pluckChild(m[1], 'id') || null });
   }
   return out;
+}
+
+/**
+ * Live project/profile `<properties>` blocks (never a plugin's own, never a
+ * comment), each tagged with the profile it sits in (`inProfile`, `profile` id).
+ */
+function _propertyBlocks(text) {
+  const masked = _maskComments(text);
+  const pluginProps = _pluginPropertiesRanges(text);
+  const profiles = _profileRanges(masked);
+  const out = [];
+  for (const pm of masked.matchAll(/<properties>([\s\S]*?)<\/properties>/g)) {
+    if (_inComment(pm.index, pluginProps)) continue;
+    const prof = profiles.find((p) => pm.index >= p.start && pm.index < p.end);
+    out.push({ index: pm.index, body: pm[1], inProfile: !!prof, profile: prof?.id ?? null });
+  }
+  return out;
+}
+
+/**
+ * Maven precedence for a tag in `profile` (null = top level): a top-level
+ * property first, then one declared in the tag's own profile. A property that
+ * only another profile declares is never visible to it.
+ * @returns {{block:object, match:RegExpMatchArray, value:string}|null}
+ */
+function _lookupProperty(blocks, name, profile) {
+  const re = new RegExp(`<${_escapeRegExp(name)}>([^<]*)</${_escapeRegExp(name)}>`);
+  const scopes = [(b) => !b.inProfile, (b) => b.inProfile && profile != null && b.profile === profile];
+  for (const inScope of scopes) {
+    for (const block of blocks) {
+      if (!inScope(block)) continue;
+      const match = block.body.match(re);
+      if (match) return { block, match, value: match[1].trim() };
+    }
+  }
+  return null;
+}
+
+/**
+ * Follow whole-value `${x}` references (`<muleVersion>${mv}</muleVersion>` with
+ * `<mv>${app.runtime}</mv>`). Returns the literal at the end of the chain, the
+ * property that holds it (the one a write must target — never an intermediate
+ * link, which would sever the chain), whether it ends at `${app.runtime}`, and the
+ * first undefined link when the chain breaks.
+ */
+function _resolveChain(blocks, name, profile) {
+  const chain = [];
+  let cur = name;
+  for (let i = 0; i < 10; i++) {
+    if (chain.includes(cur)) return { resolved: null, chain, writeProperty: null, followsAppRuntime: false, missing: cur };
+    chain.push(cur);
+    const hit = _lookupProperty(blocks, cur, profile);
+    if (!hit) return { resolved: null, chain, writeProperty: null, followsAppRuntime: false, missing: cur };
+    const ref = hit.value.match(/^\$\{([^}]+)\}$/);
+    if (!ref) return { resolved: hit.value, chain, writeProperty: cur, followsAppRuntime: false, missing: null };
+    if (ref[1] === 'app.runtime') return { resolved: hit.value, chain: [...chain, 'app.runtime'], writeProperty: cur, followsAppRuntime: true, missing: null };
+    cur = ref[1];
+  }
+  return { resolved: null, chain, writeProperty: null, followsAppRuntime: false, missing: cur };
 }
 
 /** 1-based line number of `index` in `text`. */
@@ -2047,12 +2087,13 @@ function _lineOf(text, index) {
  * @param {string} text Full pom.xml text.
  * @returns {Array<{id:string, element:string, profile:string|null, line:number,
  *   muleVersion:string, property:string|null, resolved:string|null,
- *   releaseChannel:string|null, javaVersion:string|null,
+ *   chain:string[], writeProperty:string|null, followsAppRuntime:boolean,
+ *   missing:string|null, javaVersion:string|null,
  *   valueStart:number, valueEnd:number}>}
  */
 export function findDeploymentTargets(text) {
   const masked = _maskComments(text);
-  const props = _buildPropertiesMap(text);
+  const propBlocks = _propertyBlocks(text);
   const profiles = _profileRanges(masked);
   const counts = new Map();
   const out = [];
@@ -2079,7 +2120,10 @@ export function findDeploymentTargets(text) {
       const trimmed = raw.trim();
       const ref = trimmed.match(/^\$\{([^}]+)\}$/);
       const property = ref ? ref[1] : null;
-      const resolved = property ? (props.get(property) ?? null) : trimmed;
+      const chainInfo = property && property !== 'app.runtime'
+        ? _resolveChain(propBlocks, property, profile)
+        : { resolved: property ? (_lookupProperty(propBlocks, property, profile)?.value ?? null) : trimmed, chain: property ? [property] : [], writeProperty: property, followsAppRuntime: false, missing: null };
+      const resolved = chainInfo.resolved;
       out.push({
         id: `${key}#${n}`,
         element: el,
@@ -2088,7 +2132,10 @@ export function findDeploymentTargets(text) {
         muleVersion: trimmed,
         property,
         resolved,
-        releaseChannel: _pluckChild(inner, 'releaseChannel') || null,
+        chain: chainInfo.chain,
+        writeProperty: chainInfo.writeProperty,
+        followsAppRuntime: chainInfo.followsAppRuntime,
+        missing: chainInfo.missing,
         javaVersion: _pluckChild(inner, 'javaVersion') || null,
         valueStart,
         valueEnd: valueStart + raw.length,
@@ -2125,16 +2172,32 @@ export function parseDeploymentVersion(v) {
 
 const _isImageTarget = (el) => el === 'cloudhub2Deployment' || el === 'runtimeFabricDeployment';
 
+/** Numeric dotted compare: <0, 0, >0 (missing parts count as 0). */
+function _cmpDotted(a, b) {
+  const x = String(a).split('.').map(Number);
+  const y = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
 /**
  * Classify one detected deployment target against the upgrade target.
- *   aligned    — already asks for the target runtime (incl. `${app.runtime}` and a
- *                CH1 semantic tag on the target line + Java, which floats to it)
- *   stale      — a recognized format that asks for a different runtime or Java
- *   unresolved — `${prop}` not defined in this POM (CI/-D supplied): report only
+ *   aligned    — already asks for the target runtime (incl. `${app.runtime}`, a chain
+ *                that ends there, and a CH1 semantic tag on the target line + Java,
+ *                which floats to it)
+ *   stale      — a recognized format that asks for a different (older) runtime, a
+ *                different Java, or a format the element doesn't take
+ *   newer      — asks for a runtime/line NEWER than the target and nothing else is
+ *                wrong: reported, never prompted for (setting it would downgrade)
+ *   unresolved — `${prop}` not defined in this POM (parent POM / CI / -D): report only
  *   unknown    — a format we don't recognize (SNAPSHOT, a bare "4", …): never edited
- * For non-aligned entries a `suggestion` is given: `value` when it is fully
+ * For stale/unknown entries a `suggestion` is given: `value` when it is fully
  * derivable, otherwise only a `template` + `hint` (an image build number can't be
  * known offline). The operator always supplies the final value.
+ * `<releaseChannel>` is not evaluated; only the tag, `<javaVersion>` and the element are.
  * @param {object} d Entry from findDeploymentTargets.
  * @param {string} targetMule e.g. "4.9.22"
  * @param {string} targetJava e.g. "17"
@@ -2143,24 +2206,36 @@ export function classifyDeploymentTarget(d, targetMule, targetJava) {
   const base = { id: d.id, element: d.element, profile: d.profile, line: d.line, current: d.muleVersion, property: d.property, resolved: d.resolved };
   const tm = String(targetMule).match(/^(\d+)\.(\d+)\./);
   const targetLine = tm ? `${tm[1]}.${tm[2]}` : null;
-  if (d.property === 'app.runtime') {
+  if (d.property === 'app.runtime' || d.followsAppRuntime) {
     return { ...base, status: 'aligned', format: 'property', reason: 'follows ${app.runtime}, which Step 14 bumps to the target' };
   }
   if (d.property && d.resolved == null) {
-    return { ...base, status: 'unresolved', format: 'property', reason: `\${${d.property}} is not defined in this pom.xml (CI / -D supplied?) — cannot check or edit here; make sure the pipeline passes a ${targetMule}-compatible value` };
+    const via = d.missing && d.missing !== d.property ? `\${${d.missing}} (reached via \${${d.property}})` : `\${${d.property}}`;
+    return { ...base, status: 'unresolved', format: 'property', reason: `${via} is not defined in this pom.xml (it may come from a parent POM, or be CI / -D supplied) — cannot check or edit here; make sure it resolves to a ${targetMule}-compatible value` };
   }
-  const value = d.resolved ?? '';
+  let value = d.resolved ?? '';
+  // `${app.runtime}:BUILD-javaNN` — the version part follows app.runtime (bumped in Step 14);
+  // check the rest as if it already carried the target version. The build number stays unverifiable.
+  let followsVersion = false;
+  const composite = value.match(/^\$\{app\.runtime\}(:.*)$/);
+  if (composite) { value = targetMule + composite[1]; followsVersion = true; }
   const p = parseDeploymentVersion(value);
   // Java the deployment will run on: separate <javaVersion> wins, then the tag suffix.
   const imageDefaultJava = _isImageTarget(d.element) && !d.javaVersion && !p.java ? '8' : null;
   const java = d.javaVersion || p.java || imageDefaultJava;
-  const problems = [];
+  const problems = []; // wrong — needs the operator
+  const newer = [];    // asks for something newer than the target — informational only
   let suggestion = null;
   const hintRm = `copy the exact value from Runtime Manager's runtime-version dropdown for that target, or from the runtime release notes`;
+  const versionProblem = () => {
+    const c = _cmpDotted(p.version, targetMule);
+    if (c > 0) newer.push(`asks for ${p.version}, newer than the target ${targetMule}`);
+    else if (c < 0) problems.push(`asks for ${p.version}, target is ${targetMule}`);
+  };
 
   switch (p.format) {
     case 'image': {
-      if (p.version !== targetMule) problems.push(`asks for ${p.version}, target is ${targetMule}`);
+      versionProblem();
       if (java && java !== String(targetJava)) problems.push(`Java ${java}, target is Java ${targetJava}`);
       const e = p.channel === 'edge' ? 'e' : '';
       suggestion = {
@@ -2171,27 +2246,37 @@ export function classifyDeploymentTarget(d, targetMule, targetJava) {
       break;
     }
     case 'semantic': {
-      if (p.line !== targetLine) problems.push(`tracks ${p.line}, target line is ${targetLine}`);
+      const onCh1 = d.element === 'cloudHubDeployment';
+      if (!onCh1) problems.push(`'${value}' is a CloudHub 1.0 semantic tag; ${d.element} expects M.m.p[:BUILD…]`);
+      const lc = _cmpDotted(p.line, targetLine);
+      if (lc > 0) newer.push(`tracks ${p.line}, newer than the target line ${targetLine}`);
+      else if (lc < 0) problems.push(`tracks ${p.line}, target line is ${targetLine}`);
       if (java !== String(targetJava)) problems.push(`Java ${java}, target is Java ${targetJava}`);
       const e = p.channel === 'edge' ? '-e' : '';
-      suggestion = { value: `${targetLine}${e}-java${targetJava}`, template: null, hint: `CloudHub 1.0 semantic tag — floats to the latest ${targetLine} patch` + (e ? `; '-e' is Edge — check it is still offered for ${targetLine}` : '') };
+      if (onCh1) suggestion = { value: `${targetLine}${e}-java${targetJava}`, template: null, hint: `CloudHub 1.0 semantic tag — floats to the latest ${targetLine} patch` + (e ? `; '-e' is Edge — check it is still offered for ${targetLine}` : '') };
+      else if (_isImageTarget(d.element)) suggestion = { value: null, template: `${targetMule}:<build>-java${targetJava}`, hint: `${d.element} takes an image tag — the <build> number is per-patch and can't be derived — ${hintRm}` };
+      else suggestion = { value: targetMule, template: null, hint: `${d.element} takes an exact patch` };
       break;
     }
     case 'exact':
     case 'dated': {
-      if (p.version !== targetMule) problems.push(`asks for ${p.version}, target is ${targetMule}`);
-      if (imageDefaultJava && String(targetJava) !== '8') problems.push(`a bare version on ${d.element} defaults to Edge + Java 8 unless <releaseChannel>/<javaVersion> are set`);
+      versionProblem();
+      if (imageDefaultJava && String(targetJava) !== '8') problems.push(`a bare version on ${d.element} defaults to Java 8 unless <javaVersion> is set`);
       else if (d.javaVersion && d.javaVersion !== String(targetJava)) problems.push(`<javaVersion>${d.javaVersion}, target is Java ${targetJava}`);
       suggestion = _isImageTarget(d.element)
-        ? { value: null, template: `${targetMule}:<build>-java${targetJava}`, hint: `prefer the full image tag (a bare version defaults to Edge + Java 8) — ${hintRm}` }
+        ? { value: null, template: `${targetMule}:<build>-java${targetJava}`, hint: `prefer the full image tag (a bare version defaults to Java 8) — ${hintRm}` }
         : { value: targetMule, template: null, hint: `exact patch` };
       break;
     }
     default:
-      return { ...base, status: 'unknown', format: 'unrecognized', reason: `'${value}' is not a muleVersion format this skill recognizes — review by hand`, suggestion: { value: null, template: null, hint: hintRm } };
+      return { ...base, status: 'unknown', format: 'unrecognized', reason: `'${d.resolved ?? value}' is not a muleVersion format this skill recognizes — review by hand`, suggestion: { value: null, template: null, hint: hintRm } };
   }
-  if (!problems.length) return { ...base, status: 'aligned', format: p.format, reason: `matches ${targetMule} / Java ${targetJava}` };
-  return { ...base, status: 'stale', format: p.format, reason: problems.join('; '), suggestion };
+  if (!problems.length && newer.length) return { ...base, status: 'newer', format: p.format, reason: `${newer.join('; ')} — left as-is (not a downgrade target)` };
+  if (!problems.length) {
+    const note = followsVersion ? ` (version follows \${app.runtime}; the build number can't be verified)` : '';
+    return { ...base, status: 'aligned', format: p.format, reason: `matches ${targetMule} / Java ${targetJava}${note}` };
+  }
+  return { ...base, status: 'stale', format: p.format, reason: [...problems, ...newer].join('; '), suggestion };
 }
 
 /**
@@ -2208,36 +2293,34 @@ export function validateDeploymentValue(value, element, targetMule, targetJava) 
   if (p.version && p.version !== targetMule) w.push(`'${value}' asks for ${p.version}, target is ${targetMule}`);
   if (!p.version && p.line !== targetLine) w.push(`'${value}' tracks ${p.line}, target line is ${targetLine}`);
   if (p.java && p.java !== String(targetJava)) w.push(`'${value}' is Java ${p.java}, target is Java ${targetJava}`);
-  if (p.format === 'exact' && _isImageTarget(element)) w.push(`a bare version on ${element} defaults to Edge + Java 8 — prefer the full image tag`);
+  if (p.format === 'exact' && _isImageTarget(element)) w.push(`a bare version on ${element} defaults to Java 8 — prefer the full image tag`);
   if (p.format === 'semantic' && element !== 'cloudHubDeployment') w.push(`'${value}' is a CloudHub 1.0 semantic tag; ${element} expects M.m.p[:BUILD…]`);
   return w;
 }
 
-/** Replace the body of the first live `<name>` inside a project/profile `<properties>`. */
-function _setBuildPropertyInText(text, name, value) {
-  const masked = _maskComments(text);
-  const pluginProps = _pluginPropertiesRanges(text);
-  const re = new RegExp(`<${_escapeRegExp(name)}>([^<]*)</${_escapeRegExp(name)}>`);
-  for (const pm of masked.matchAll(/<properties>([\s\S]*?)<\/properties>/g)) {
-    if (_inComment(pm.index, pluginProps)) continue;
-    const m = pm[1].match(re);
-    if (!m) continue;
-    const start = pm.index + '<properties>'.length + m.index + name.length + 2;
-    const end = start + m[1].length;
-    return { text: text.slice(0, start) + _xmlEscape(value) + text.slice(end), from: m[1].trim() };
-  }
-  return null;
+/**
+ * Replace the body of `<name>` using the same precedence as the reader: a
+ * top-level property first, then one in the tag's own profile.
+ */
+function _setBuildPropertyInText(text, name, value, profile = null) {
+  const hit = _lookupProperty(_propertyBlocks(text), name, profile);
+  if (!hit) return null;
+  const start = hit.block.index + '<properties>'.length + hit.match.index + name.length + 2;
+  const end = start + hit.match[1].length;
+  return { text: text.slice(0, start) + _xmlEscape(value) + text.slice(end), from: hit.value };
 }
 
 /**
  * Write operator-supplied deployment muleVersions. `decisions` is the
  * `.deploymentTargets[]` array from tmp/upgrade-targets.json:
- *   {id, decision: 'set', to}   → write `to` (into the `${prop}` when the tag is a ref)
+ *   {id, decision: 'set', to}   → write `to` (into the property that holds the
+ *                                 literal when the tag is a `${ref}` / chain)
  *   {id, decision: 'keep'}      → leave it (recorded as an INFO line)
  *   {id, decision: 'remind'}    → leave it (WARN)
  * After writing, every remaining non-aligned target is re-classified and surfaced as
- * a WARN (or INFO for an explicit keep) — never an error, never blocking. A
- * deployment with no recorded decision (e.g. a headless run) is treated as 'remind'.
+ * a WARN (INFO for an explicit keep or a `newer` tag) — never an error, never
+ * blocking. A deployment with no recorded decision (e.g. a headless run) is treated
+ * as 'remind'. "written as supplied" warnings are emitted only once a write is made.
  * @returns {{changed:boolean}}
  */
 export function editDeploymentMuleVersions(pomPath, decisions, targetMule, targetJava, log) {
@@ -2251,33 +2334,36 @@ export function editDeploymentMuleVersions(pomPath, decisions, targetMule, targe
   const byId = new Map((decisions || []).map((d) => [d.id, d]));
   const found = findDeploymentTargets(text);
   const writes = [];
-  const propWrites = new Map();
+  const propWrites = new Map(); // property → {to, profile, warns}
   for (const d of found) {
     const dec = byId.get(d.id);
-    if (!dec || dec.decision !== 'set' || !dec.to) continue;
-    const to = String(dec.to).trim();
-    for (const w of validateDeploymentValue(to, d.element, targetMule, targetJava)) changes.push(`WARN: ${d.id}: ${w} — written as supplied`);
+    if (!dec || dec.decision !== 'set') continue;
+    const to = String(dec.to ?? '').trim();
+    if (!to) { changes.push(`WARN: ${d.id}: decision 'set' has no value — nothing written`); continue; }
+    const warns = validateDeploymentValue(to, d.element, targetMule, targetJava).map((w) => `WARN: ${d.id}: ${w} — written as supplied`);
     if (d.property) {
-      if (d.property === 'app.runtime') { changes.push(`WARN: ${d.id}: follows \${app.runtime} — not overwritten (edit the deployment tag itself if it must differ)`); continue; }
-      const prev = propWrites.get(d.property);
-      if (prev && prev !== to) { changes.push(`WARN: ${d.id}: \${${d.property}} already set to '${prev}' for another target — '${to}' not written (give the deployments separate properties)`); continue; }
-      propWrites.set(d.property, to);
+      if (d.property === 'app.runtime' || d.followsAppRuntime) { changes.push(`WARN: ${d.id}: follows \${app.runtime} — not overwritten (edit the deployment tag itself if it must differ)`); continue; }
+      const prop = d.writeProperty;
+      if (!prop) { changes.push(`WARN: ${d.id}: \${${d.missing ?? d.property}} is not defined in this pom.xml — not written`); continue; }
+      const prev = propWrites.get(prop);
+      if (prev && prev.to !== to) { changes.push(`WARN: ${d.id}: \${${prop}} already set to '${prev.to}' for another target — '${to}' not written (give the deployments separate properties)`); continue; }
+      if (prev) prev.warns.push(...warns); else propWrites.set(prop, { to, profile: d.profile, warns });
     } else {
-      writes.push({ d, to });
+      writes.push({ d, to, warns });
     }
   }
   // Literal tags: back-to-front so earlier offsets stay valid.
-  for (const { d, to } of writes.sort((a, b) => b.d.valueStart - a.d.valueStart)) {
+  for (const { d, to, warns } of writes.sort((a, b) => b.d.valueStart - a.d.valueStart)) {
     if (d.muleVersion === to) continue;
     text = text.slice(0, d.valueStart) + _xmlEscape(to) + text.slice(d.valueEnd);
-    changes.push(`${d.id} muleVersion=${to} (was ${d.muleVersion})`);
+    changes.push(`${d.id} muleVersion=${to} (was ${d.muleVersion})`, ...warns);
   }
-  for (const [name, to] of propWrites) {
-    const r = _setBuildPropertyInText(text, name, to);
+  for (const [name, { to, profile, warns }] of propWrites) {
+    const r = _setBuildPropertyInText(text, name, to, profile);
     if (!r) { changes.push(`WARN: \${${name}} not found in a project/profile <properties> — not written`); continue; }
     if (r.from === to) continue;
     text = r.text;
-    changes.push(`${name}=${to} (was ${r.from}; deployment muleVersion via \${${name}})`);
+    changes.push(`${name}=${to} (was ${r.from}; deployment muleVersion via \${${name}})`, ...warns);
   }
   // Leftovers, re-read from the edited text.
   for (const d of findDeploymentTargets(text)) {
@@ -2286,6 +2372,7 @@ export function editDeploymentMuleVersions(pomPath, decisions, targetMule, targe
     const dec = byId.get(d.id);
     const where = `${d.element}${d.profile ? ` (profile ${d.profile})` : ''} muleVersion=${d.muleVersion} (pom.xml:${d.line})`;
     if (dec?.decision === 'keep') changes.push(`INFO: ${where} kept by operator — ${c.reason}`);
+    else if (c.status === 'newer') changes.push(`INFO: ${where} — ${c.reason}`);
     else if (c.status === 'unresolved') changes.push(`WARN: ${where} can't be checked — ${c.reason}`);
     else changes.push(`WARN: ${where} not aligned with ${targetMule} — ${c.reason}. ${c.suggestion?.template || c.suggestion?.value ? `Expected shape: ${c.suggestion.value || c.suggestion.template}. ` : ''}Update it before the next deploy.`);
   }

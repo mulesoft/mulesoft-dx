@@ -65,6 +65,43 @@
       ]
     }
   },
+  "Rules": {
+    "ApiGatewayTypeSelected": {
+      "RuleCondition": {
+        "Fn::Equals": [
+          {
+            "Ref": "EnableApiGateway"
+          },
+          "true"
+        ]
+      },
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Or": [
+              {
+                "Fn::Equals": [
+                  {
+                    "Ref": "EnableApiGatewayRest"
+                  },
+                  "true"
+                ]
+              },
+              {
+                "Fn::Equals": [
+                  {
+                    "Ref": "EnableApiGatewayHttp"
+                  },
+                  "true"
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "Enable at least one of EnableApiGatewayRest or EnableApiGatewayHttp when EnableApiGateway is true"
+        }
+      ]
+    }
+  },
   "Conditions": {
     "Bedrock": {
       "Fn::Equals": [

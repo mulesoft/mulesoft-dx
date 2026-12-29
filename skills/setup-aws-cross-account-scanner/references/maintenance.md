@@ -6,6 +6,10 @@ files synchronized when changing scanner permissions or setup behavior. Review
 script and template changes together, and adapt CLI help and examples to the
 packaged layout.
 
+When you change a CloudFormation template, copy its previous version into
+`scripts/known-templates/` and list it in `KNOWN_TEMPLATES` in `scripts/setup.py`;
+otherwise teardown refuses stacks deployed with the earlier release.
+
 From the repository root:
 
 ```bash

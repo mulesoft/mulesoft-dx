@@ -83,7 +83,8 @@ relative to its own location.
 ### 1. Establish the account scope and deployment mode
 
 Collect the scanner selections (for `api-gateway`, also whether to scan REST APIs,
-HTTP APIs or both; default both), hub account ID, existing scanner principal ARN,
+HTTP APIs or both; default both for a new deployment, and an update keeps the
+deployed selection unless `--gateway-types` is given), hub account ID, existing scanner principal ARN,
 spoke account IDs or organization scope, AWS CLI deployment profiles, deployment
 region, role names, and External ID. Reuse values already provided. Credentials
 stay in the customer's local AWS configuration; ask for profile names rather

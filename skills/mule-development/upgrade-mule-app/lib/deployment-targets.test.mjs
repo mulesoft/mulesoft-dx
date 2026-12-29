@@ -212,7 +212,7 @@ test('edit: ${app.runtime} is never overwritten; conflicting values for a shared
   assert.match(after, /<app\.runtime>4\.9\.16<\/app\.runtime>/);
   assert.match(after, /<dep\.v>4\.9\.22:3-java17<\/dep\.v>/);
   assert.ok(log[0].changes.some((c) => /follows \$\{app\.runtime\} — not overwritten/.test(c)));
-  assert.ok(log[0].changes.some((c) => /already set to '4\.9\.22:3-java17'/.test(c)));
+  assert.ok(log[0].changes.some((c) => /is shared with .*which was given '4\.9\.22:3-java17'/.test(c)));
 }));
 
 test('editPomRuntime no-op still surfaces WARN-only changes (regression: they used to be dropped)', () => withDir((dir) => {
@@ -292,7 +292,7 @@ test('chains: a broken link is unresolved and names it; a cycle does not hang', 
   assert.equal(b.status, 'unresolved');
 });
 
-test('profiles: top-level property wins, then the tag\'s own profile; another profile\'s property is invisible', () => withDir((dir) => {
+test('profiles: top-level property wins for reading, every definition is written; another profile\'s property is invisible', () => withDir((dir) => {
   const text = `<project><properties><app.runtime>4.9.16</app.runtime><top>4.9.16:4</top></properties>
 <profiles>
   <profile><id>a</id><properties><top>4.9.1:1</top><only.a>4.9.16:7</only.a></properties>
@@ -313,7 +313,7 @@ test('profiles: top-level property wins, then the tag\'s own profile; another pr
   editDeploymentMuleVersions(p, [{ id: found[0].id, decision: 'set', to: '4.9.22:3-java17' }], '4.9.22', '17', []);
   const after = readFileSync(p, 'utf8');
   assert.match(after, /<top>4\.9\.22:3-java17<\/top><\/properties>\s*<profiles>/); // top-level edited
-  assert.match(after, /<top>4\.9\.1:1<\/top>/); // profile copy untouched
+  assert.match(after, /<top>4\.9\.22:3-java17<\/top><only\.a>/); // and the profile's own copy — every definition gets the value
 }));
 
 test('semantic tag on a non-CH1 element is stale; a newer tag is `newer`, not prompted, INFO only', () => withDir((dir) => {
@@ -462,4 +462,43 @@ test('pre-release target (4.9.25-rc1): older tags are stale, not "newer"; genuin
   assert.equal(newer.status, 'newer');
   assert.equal(sameCore.status, 'stale'); // GA tag vs RC target: not silently "aligned"
   assert.equal(exact.status, 'unknown'); // a pre-release isn't a recognized tag format — never edited
+});
+
+test('property defined in several profiles: one set writes every definition; any stale definition makes the tag stale', () => withDir((dir) => {
+  const prof = (id) => `<profile><id>${id}</id><properties><mv>4.9.16:3-java17</mv></properties>
+    <build><plugins><plugin><artifactId>mule-maven-plugin</artifactId><configuration>
+      <runtimeFabricDeployment><muleVersion>\${mv}</muleVersion></runtimeFabricDeployment>
+    </configuration></plugin></plugins></build></profile>`;
+  const text = `<project><properties><app.runtime>4.9.16</app.runtime></properties><profiles>${prof('dev')}${prof('prod')}</profiles></project>`;
+  const found = findDeploymentTargets(text);
+  assert.deepEqual(found.map((f) => f.id), ['runtimeFabricDeployment@dev#1', 'runtimeFabricDeployment@prod#1']);
+  const p = tmpPom(dir, text);
+  const log = [];
+  editDeploymentMuleVersions(p, [
+    { id: found[0].id, decision: 'set', to: '4.9.22:18-java17' },
+    { id: found[1].id, decision: 'set', to: '4.9.22:18-java17' }, // same value: no conflict
+  ], '4.9.22', '17', log);
+  const after = readFileSync(p, 'utf8');
+  assert.equal((after.match(/<mv>4\.9\.22:18-java17<\/mv>/g) || []).length, 2);
+  assert.ok(!/4\.9\.16:3/.test(after));
+  assert.ok(!log[0].changes.some((c) => /^WARN/.test(c)), JSON.stringify(log[0].changes));
+  // different values for the same property: first wins, the second is refused with an accurate message
+  writeFileSync(p, text);
+  const log2 = [];
+  editDeploymentMuleVersions(p, [
+    { id: found[0].id, decision: 'set', to: '4.9.22:18-java17' },
+    { id: found[1].id, decision: 'set', to: '4.9.22:19-java17' },
+  ], '4.9.22', '17', log2);
+  assert.ok(log2[0].changes.some((c) => /is shared with runtimeFabricDeployment@dev#1/.test(c)));
+}));
+
+test('classify: a tag is as stale as its worst definition (top level aligned, a profile stale)', () => {
+  const text = `<project><properties><app.runtime>4.9.22</app.runtime><mv>4.9.22:3-java17</mv></properties><profiles>
+    <profile><id>prod</id><properties><mv>4.9.16:3-java17</mv></properties></profile></profiles>
+    <build><plugins><plugin><artifactId>mule-maven-plugin</artifactId><configuration>
+      <runtimeFabricDeployment><muleVersion>\${mv}</muleVersion></runtimeFabricDeployment>
+    </configuration></plugin></plugins></build></project>`;
+  const [c] = classifyWith(text);
+  assert.equal(c.status, 'stale');
+  assert.match(c.reason, /another definition of \$\{mv\} is '4\.9\.16:3-java17'/);
 });

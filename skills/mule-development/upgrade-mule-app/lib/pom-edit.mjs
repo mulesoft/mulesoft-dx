@@ -2049,6 +2049,22 @@ function _lookupProperty(blocks, name, profile) {
 }
 
 /**
+ * Every definition of `<name>` — top level and every profile. Which one Maven uses
+ * depends on the active profile, which can't be known offline, so a bump covers all.
+ * @returns {Array<{block:object, index:number, value:string}>} `index` = offset of the value.
+ */
+function _allDefinitions(blocks, name) {
+  const re = new RegExp(`<${_escapeRegExp(name)}>([^<]*)</${_escapeRegExp(name)}>`, 'g');
+  const out = [];
+  for (const block of blocks) {
+    for (const m of block.body.matchAll(re)) {
+      out.push({ block, index: block.index + '<properties>'.length + m.index + name.length + 2, raw: m[1], value: m[1].trim() });
+    }
+  }
+  return out;
+}
+
+/**
  * Follow whole-value `${x}` references (`<muleVersion>${mv}</muleVersion>` with
  * `<mv>${app.runtime}</mv>`). Returns the literal at the end of the chain, the
  * property that holds it (the one a write must target — never an intermediate
@@ -2087,7 +2103,7 @@ function _lineOf(text, index) {
  * @param {string} text Full pom.xml text.
  * @returns {Array<{id:string, element:string, profile:string|null, line:number,
  *   muleVersion:string, property:string|null, resolved:string|null,
- *   chain:string[], writeProperty:string|null, followsAppRuntime:boolean,
+ *   chain:string[], writeProperty:string|null, alternatives:string[], followsAppRuntime:boolean,
  *   missing:string|null, javaVersion:string|null,
  *   valueStart:number, valueEnd:number}>}
  */
@@ -2124,6 +2140,12 @@ export function findDeploymentTargets(text) {
         ? _resolveChain(propBlocks, property, profile)
         : { resolved: property ? (_lookupProperty(propBlocks, property, profile)?.value ?? null) : trimmed, chain: property ? [property] : [], writeProperty: property, followsAppRuntime: false, missing: null };
       const resolved = chainInfo.resolved;
+      // Other definitions of the property that holds the literal (another profile, or the
+      // top level) that differ from the one this tag resolves to — they get written too and
+      // count against the tag's status.
+      const alternatives = chainInfo.writeProperty && chainInfo.writeProperty !== 'app.runtime' && !chainInfo.followsAppRuntime
+        ? [...new Set(_allDefinitions(propBlocks, chainInfo.writeProperty).map((x) => x.value))].filter((v) => v !== resolved)
+        : [];
       out.push({
         id: `${key}#${n}`,
         element: el,
@@ -2134,6 +2156,7 @@ export function findDeploymentTargets(text) {
         resolved,
         chain: chainInfo.chain,
         writeProperty: chainInfo.writeProperty,
+        alternatives,
         followsAppRuntime: chainInfo.followsAppRuntime,
         missing: chainInfo.missing,
         javaVersion: _pluckChild(inner, 'javaVersion') || null,
@@ -2205,6 +2228,18 @@ function _cmpDotted(a, b) {
  * @param {string} targetJava e.g. "17"
  */
 export function classifyDeploymentTarget(d, targetMule, targetJava) {
+  if (d.alternatives?.length) {
+    // The property is defined more than once (top level / several profiles); the active
+    // profile isn't knowable offline, so the tag is as bad as its worst definition.
+    const rank = { stale: 4, unknown: 3, unresolved: 2, newer: 1, aligned: 0 };
+    const own = classifyDeploymentTarget({ ...d, alternatives: [] }, targetMule, targetJava);
+    let worst = own;
+    for (const v of d.alternatives) {
+      const c = classifyDeploymentTarget({ ...d, resolved: v, alternatives: [] }, targetMule, targetJava);
+      if (rank[c.status] > rank[worst.status]) worst = { ...c, resolved: d.resolved, reason: `${c.reason} (another definition of \${${d.writeProperty}} is '${v}')` };
+    }
+    return worst;
+  }
   const base = { id: d.id, element: d.element, profile: d.profile, line: d.line, current: d.muleVersion, property: d.property, resolved: d.resolved };
   const tm = String(targetMule).match(/^(\d+)\.(\d+)\./);
   const targetLine = tm ? `${tm[1]}.${tm[2]}` : null;
@@ -2302,15 +2337,17 @@ export function validateDeploymentValue(value, element, targetMule, targetJava) 
 }
 
 /**
- * Replace the body of `<name>` using the same precedence as the reader: a
- * top-level property first, then one in the tag's own profile.
+ * Replace the body of EVERY definition of `<name>` (top level and each profile) so all
+ * environments end on the same value. Returns the previous values, or null if none exist.
  */
-function _setBuildPropertyInText(text, name, value, profile = null) {
-  const hit = _lookupProperty(_propertyBlocks(text), name, profile);
-  if (!hit) return null;
-  const start = hit.block.index + '<properties>'.length + hit.match.index + name.length + 2;
-  const end = start + hit.match[1].length;
-  return { text: text.slice(0, start) + _xmlEscape(value) + text.slice(end), from: hit.value };
+function _setBuildPropertyInText(text, name, value) {
+  const defs = _allDefinitions(_propertyBlocks(text), name);
+  if (!defs.length) return null;
+  let out = text;
+  for (const d of [...defs].sort((x, y) => y.index - x.index)) {
+    out = out.slice(0, d.index) + _xmlEscape(value) + out.slice(d.index + d.raw.length);
+  }
+  return { text: out, from: [...new Set(defs.map((d) => d.value))], count: defs.length };
 }
 
 /**
@@ -2337,7 +2374,7 @@ export function editDeploymentMuleVersions(pomPath, decisions, targetMule, targe
   const byId = new Map((decisions || []).map((d) => [d.id, d]));
   const found = findDeploymentTargets(text);
   const writes = [];
-  const propWrites = new Map(); // property → {to, profile, warns}
+  const propWrites = new Map(); // property → {to, id, warns}
   for (const d of found) {
     const dec = byId.get(d.id);
     if (!dec || dec.decision !== 'set') continue;
@@ -2349,8 +2386,8 @@ export function editDeploymentMuleVersions(pomPath, decisions, targetMule, targe
       const prop = d.writeProperty;
       if (!prop) { changes.push(`WARN: ${d.id}: \${${d.missing ?? d.property}} is not defined in this pom.xml — not written`); continue; }
       const prev = propWrites.get(prop);
-      if (prev && prev.to !== to) { changes.push(`WARN: ${d.id}: \${${prop}} already set to '${prev.to}' for another target — '${to}' not written (give the deployments separate properties)`); continue; }
-      if (prev) prev.warns.push(...warns); else propWrites.set(prop, { to, profile: d.profile, warns });
+      if (prev && prev.to !== to) { changes.push(`WARN: ${d.id}: \${${prop}} is shared with ${prev.id}, which was given '${prev.to}' — '${to}' not written (every definition of a property gets one value; give the deployments separate properties to differ)`); continue; }
+      if (prev) prev.warns.push(...warns); else propWrites.set(prop, { to, id: d.id, warns });
     } else {
       writes.push({ d, to, warns });
     }
@@ -2361,12 +2398,12 @@ export function editDeploymentMuleVersions(pomPath, decisions, targetMule, targe
     text = text.slice(0, d.valueStart) + _xmlEscape(to) + text.slice(d.valueEnd);
     changes.push(`${d.id} muleVersion=${to} (was ${d.muleVersion})`, ...warns);
   }
-  for (const [name, { to, profile, warns }] of propWrites) {
-    const r = _setBuildPropertyInText(text, name, to, profile);
+  for (const [name, { to, warns }] of propWrites) {
+    const r = _setBuildPropertyInText(text, name, to);
     if (!r) { changes.push(`WARN: \${${name}} not found in a project/profile <properties> — not written`); continue; }
-    if (r.from === to) continue;
+    if (r.from.length === 1 && r.from[0] === to) continue;
     text = r.text;
-    changes.push(`${name}=${to} (was ${r.from}; deployment muleVersion via \${${name}})`, ...warns);
+    changes.push(`${name}=${to} (was ${r.from.join(' / ')}; ${r.count} definition${r.count > 1 ? 's' : ''}; deployment muleVersion via \${${name}})`, ...warns);
   }
   // Leftovers, re-read from the edited text.
   for (const d of findDeploymentTargets(text)) {

@@ -13,11 +13,11 @@ export const TIMING_FILE_ENV = 'UPGRADE_MULE_APP_TIMING_FILE';
 export const DEFAULT_TIMING_FILE = 'upgrade-timing.jsonl';
 
 // Expected steps, in workflow order. Steps 5 and 11 are marked at sub-step level
-// only (5a/5b, 11a/11b); 2 and 4 cover their lettered sub-steps. Steps 16/17 are
+// only (5a/5b, 11a/11b/11c); 2 and 4 cover their lettered sub-steps. Steps 16/17 are
 // marked once per attempt (16#1, 16#2, ...).
 export const EXPECTED_STEPS = [
   '1', '2', '3', '3b', '3c', '3.5', '4', '5a', '5b', '6', '6.5', '7', '7a', '7b',
-  '8', '9', '10', '11a', '11b', '11.5', '12.0', '12.1', '12.2', '12.3', '12.4',
+  '8', '9', '10', '11a', '11b', '11c', '11.5', '12.0', '12.1', '12.2', '12.3', '12.4',
   '13', '14', '14.5', '15', '16', '17', '18', '19',
 ];
 

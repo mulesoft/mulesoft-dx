@@ -24,6 +24,7 @@ import {
   editPomRuntime,
   editMuleArtifact,
   editMunitRuntimeVersion,
+  editDeploymentMuleVersions,
 } from '../lib/pom-edit.mjs';
 import { applyMunitVersion } from '../lib/munit-swap.mjs';
 
@@ -92,6 +93,12 @@ applyMunitVersion(projectDir, targetMunit, log);
 // level), because it overrides the plugin-level value when it runs.
 editMunitRuntimeVersion(path.join(projectDir, 'pom.xml'), targetMule, log);
 editMuleArtifact(path.join(projectDir, 'mule-artifact.json'), targetMule, targetJava, log);
+// Deployment-target muleVersion (mule-maven-plugin cloudHubDeployment /
+// cloudhub2Deployment / runtimeFabricDeployment / …). Writes ONLY the values the
+// operator supplied at the Step 12 gate (`.deploymentTargets[]`, decision "set");
+// every other non-aligned tag is surfaced as a WARN, never derived or rewritten.
+const deploymentDecisions = Array.isArray(targets?.deploymentTargets) ? targets.deploymentTargets : [];
+editDeploymentMuleVersions(path.join(projectDir, 'pom.xml'), deploymentDecisions, targetMule, String(targetJava), log);
 
 const summary = {
   targets: {
@@ -99,6 +106,7 @@ const summary = {
     java: targetJava,
     mule_maven_plugin: targetMmp,
     munit: targetMunit,
+    deployment_targets: deploymentDecisions,
   },
   applied: log,
 };

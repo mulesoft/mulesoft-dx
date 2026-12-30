@@ -12,6 +12,12 @@ import time
 
 DIRECTORY = Path(__file__).resolve().parent
 SCANNERS = {"bedrock": "Bedrock", "agentcore": "AgentCore", "agentcore-mcp": "AgentCoreMcp", "api-gateway": "ApiGateway"}
+GATEWAY_TYPES = {"rest": "Rest", "http": "Http"}
+DEFAULT_GATEWAY_TYPES = list(GATEWAY_TYPES)
+# Templates this tool may delete. Ownership is proven by exact template content (plus the account, scope and
+# confirmation checks), never by a tag. When a bundled template changes, copy its previous version into
+# known-templates/ and list it here so stacks deployed with it can still be previewed and torn down.
+KNOWN_TEMPLATES = {"spoke-role.json": ["known-templates/spoke-role-v1.json"]}
 
 
 def csv(value):
@@ -39,6 +45,13 @@ def scanners(value):
     values = csv(value)
     if set(values) - SCANNERS.keys():
         raise argparse.ArgumentTypeError("Scanners: " + ",".join(SCANNERS))
+    return values
+
+
+def gateway_types(value):
+    values = csv(value)
+    if set(values) - GATEWAY_TYPES.keys():
+        raise argparse.ArgumentTypeError("Gateway types: " + ",".join(GATEWAY_TYPES))
     return values
 
 
@@ -93,10 +106,30 @@ class Aws:
             print(json.dumps(result["Stacks"][0].get("Outputs", []), indent=2))
 
 
+def existing_gateway_types(parameters):
+    """Gateway types granted by a deployed spoke template, or None when it cannot be determined."""
+    values = {p.get("ParameterKey"): p.get("ParameterValue") for p in parameters or []}
+    if not any("EnableApiGateway" + name in values for name in GATEWAY_TYPES.values()):
+        # Stacks from the template that predates --gateway-types granted both types.
+        return list(DEFAULT_GATEWAY_TYPES) if values else None
+    return [key for key, name in GATEWAY_TYPES.items() if values.get("EnableApiGateway" + name, "true") == "true"]
+
+
+def resolve_gateway_types(args, parameters):
+    """Keep a deployed selection when --gateway-types is omitted so an update cannot silently broaden access."""
+    if args.gateway_types is not None:
+        return
+    args.gateway_types = existing_gateway_types(parameters) or list(DEFAULT_GATEWAY_TYPES)
+    if parameters:
+        print("Keeping the deployed API Gateway types: " + ",".join(args.gateway_types)
+              + ". Pass --gateway-types to change them.")
+
+
 def spoke_parameters(args):
     return {"HubRoleArn": f"arn:aws:iam::{args.hub_account}:role/{args.hub_role_name}",
             "SpokeRoleName": args.spoke_role_name, "ExternalId": args.external_id,
-            **{"Enable" + name: str(key in args.scanners).lower() for key, name in SCANNERS.items()}}
+            **{"Enable" + name: str(key in args.scanners).lower() for key, name in SCANNERS.items()},
+            **{"EnableApiGateway" + name: str(key in (args.gateway_types or DEFAULT_GATEWAY_TYPES)).lower() for key, name in GATEWAY_TYPES.items()}}
 
 
 def wait_operation(aws, operation_id):
@@ -127,6 +160,7 @@ def stackset(aws):
     common = ["--stack-set-name", args.name, "--call-as", args.call_as]
     result = aws.run("cloudformation", "describe-stack-set", *common, missing="StackSetNotFoundException")
     exists = result is not None and not args.dry_run
+    resolve_gateway_types(args, result["StackSet"].get("Parameters") if exists else None)
     if exists and result["StackSet"]["PermissionModel"] != args.permission_model:
         raise AwsError("Existing StackSet uses a different permission model; choose a different name")
     if exists and args.permission_model == "SERVICE_MANAGED":
@@ -197,13 +231,13 @@ def target_arguments(args, selected):
 
 
 def verify_template(actual, template):
-    """Fail closed if a named resource is not managed by the expected template."""
+    """Fail closed if a named resource is not managed by the current or a known earlier version of the template."""
     try:
         actual = json.loads(actual) if isinstance(actual, str) else actual
-        expected = json.loads((DIRECTORY / template).read_text())
+        known = [json.loads((DIRECTORY / name).read_text()) for name in [template, *KNOWN_TEMPLATES.get(template, [])]]
     except (ValueError, TypeError) as error:
         raise AwsError("Cannot verify CloudFormation template: " + str(error)) from error
-    if actual != expected:
+    if actual not in known:
         raise AwsError("Template does not match " + template + "; inspect the resource and remove it manually")
 
 
@@ -353,10 +387,26 @@ def validate(aws):
                     "agentcore-mcp": (("bedrock-agentcore-control", "list-agent-runtimes"), "agentRuntimes"),
                     "api-gateway": (("apigateway", "get-rest-apis"), "items"),
                 }[scanner]
-                resources = client.run(*command).get(field, [])
-                print(f"{account} {args.region} {scanner}: {len(resources)} resources; identity={identity['Arn']}")
-                if args.require_nonempty and not resources:
-                    raise AwsError(f"No {scanner} fixtures discovered")
+                empty = []
+                if scanner != "api-gateway" or "rest" in args.gateway_types:
+                    resources = client.run(*command).get(field, [])
+                    print(f"{account} {args.region} {scanner}: {len(resources)} resources; identity={identity['Arn']}")
+                    if not resources:
+                        empty.append(scanner)
+                if scanner == "api-gateway" and "http" in args.gateway_types:
+                    # HTTP (v2) APIs use a separate API and IAM path from REST APIs, so check them on their own.
+                    # List before the non-empty check so an empty REST list cannot hide HTTP access errors.
+                    try:
+                        # get-apis also returns WebSocket APIs, which the scanner does not discover.
+                        http_apis = [api for api in client.run("apigatewayv2", "get-apis").get("Items", [])
+                                     if api.get("ProtocolType") == "HTTP"]
+                    except AwsError as error:
+                        raise AwsError(f"api-gateway HTTP API access failed (apigatewayv2 get-apis): {error}")
+                    print(f"{account} {args.region} api-gateway-http: {len(http_apis)} resources; identity={identity['Arn']}")
+                    if not http_apis:
+                        empty.append("api-gateway-http")
+                if args.require_nonempty and empty:
+                    raise AwsError(f"No {' and '.join(empty)} fixtures discovered")
         except AwsError as error:
             failures.append(account)
             print(f"FAILED {account}: {error}", file=sys.stderr)
@@ -415,6 +465,10 @@ for examples, prerequisites, cleanup, and validation limitations.
             p.add_argument("--external-id", type=external_id, required=True, help="Customer-specific External ID; use the same value throughout setup and in the scanner connection")
         if cmd in {"spoke", "stackset", "validate"}:
             p.add_argument("--scanners", type=scanners, required=True, help="Comma-separated selections: bedrock, agentcore, agentcore-mcp, api-gateway")
+            p.add_argument("--gateway-types", type=gateway_types, default=None if cmd in {"spoke", "stackset"} else DEFAULT_GATEWAY_TYPES,
+                           help="API Gateway types for api-gateway: rest, http or rest,http. "
+                                + ("On updates the deployed selection is kept when omitted; a new deployment defaults to rest,http."
+                                   if cmd in {"spoke", "stackset"} else "Must match the API Types selected in the scanner connection (default: rest,http)."))
         if cmd in {"hub", "bootstrap-admin", "stackset", "remove-instances", "teardown", "validate"}:
             account_help = "Exact comma-separated list of current instance account IDs; omit only for an empty StackSet" if cmd == "teardown" else "Comma-separated 12-digit target account IDs; omit with --auto-enroll"
             p.add_argument("--accounts", type=accounts, required=cmd not in {"hub", "stackset", "teardown"}, help=account_help)
@@ -495,6 +549,14 @@ def main(argv=None):
                        "AutoEnroll": str(args.auto_enroll).lower(), "OrganizationId": args.organization_id or "", "SpokeRoleName": args.spoke_role_name})
         elif args.command == "spoke":
             aws.check_account(args.account)
+            current = None
+            if args.gateway_types is None:
+                try:
+                    current = aws.run("cloudformation", "describe-stacks", "--stack-name", args.name).get("Stacks", [{}])[0].get("Parameters")
+                except AwsError as error:
+                    if not re.search(r"\(ValidationError\).*does not exist", str(error), re.IGNORECASE):
+                        raise
+            resolve_gateway_types(args, current)
             aws.deploy(args.name, "spoke-role.json", spoke_parameters(args))
         elif args.command == "bootstrap-admin":
             aws.check_account(args.administrator_account)

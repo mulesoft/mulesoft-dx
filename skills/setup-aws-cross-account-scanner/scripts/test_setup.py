@@ -227,6 +227,280 @@ class ProvisioningTests(unittest.TestCase):
             '--administrator-account', '111111111111', '--external-id', 'test-id', '--scanners', 'bedrock',
             '--permission-model', 'SERVICE_MANAGED', '--ous', 'r-abcd', '--auto-enroll'])
 
+    def validate_api_gateway(self, http_error=None, http_items=(), rest_items=(), extra=()):
+        args = setup.parser().parse_args(['validate', '--region', 'us-east-1', '--hub-account', '111111111111',
+            '--accounts', '222222222222', '--external-id', 'test-id', '--scanners', 'api-gateway', *extra])
+        calls = []
+        class Fake:
+            def __init__(self, a=None, env=None): self.args = args
+            def run(self, *cmd, **kw):
+                calls.append(cmd)
+                if cmd[0] == 'sts' and cmd[1] == 'assume-role':
+                    return {'Credentials': {'AccessKeyId': 'a', 'SecretAccessKey': 'b', 'SessionToken': 'c'}}
+                if cmd[:2] == ('sts', 'get-caller-identity'):
+                    return {'Account': '222222222222', 'Arn': 'arn:aws:sts::222222222222:assumed-role/Spoke/s'}
+                if cmd[0] == 'apigateway':
+                    return {'items': list(rest_items)}
+                if cmd[0] == 'apigatewayv2':
+                    if http_error: raise setup.AwsError(http_error)
+                    return {'Items': list(http_items)}
+                raise AssertionError(cmd)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(setup, 'Aws', Fake), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                setup.validate(Fake())
+                error = None
+            except setup.AwsError as e:
+                error = e
+        return calls, out.getvalue(), err.getvalue(), error
+
+    def test_validate_reports_rest_and_http_api_access_separately(self):
+        calls, out, err, error = self.validate_api_gateway(rest_items=[{}], http_items=[{'ProtocolType': 'HTTP'}] * 2)
+        self.assertIsNone(error)
+        self.assertIn(('apigateway', 'get-rest-apis'), calls)
+        self.assertIn(('apigatewayv2', 'get-apis'), calls)
+        self.assertIn('api-gateway: 1 resources', out)
+        self.assertIn('api-gateway-http: 2 resources', out)
+
+    def test_validate_fails_clearly_when_only_http_api_access_is_missing(self):
+        _, out, err, error = self.validate_api_gateway(rest_items=[{}], http_error='AccessDeniedException: not authorized')
+        self.assertIn('api-gateway: 1 resources', out)
+        self.assertIn('FAILED 222222222222: api-gateway HTTP API access failed (apigatewayv2 get-apis): AccessDeniedException', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_require_nonempty_still_reports_http_access_when_rest_is_empty(self):
+        _, _, err, error = self.validate_api_gateway(http_error='AccessDeniedException: not authorized', extra=['--require-nonempty'])
+        self.assertIn('api-gateway HTTP API access failed (apigatewayv2 get-apis): AccessDeniedException', err)
+        self.assertNotIn('No api-gateway fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_require_nonempty_names_every_empty_list(self):
+        _, out, err, error = self.validate_api_gateway(extra=['--require-nonempty'])
+        self.assertIn('api-gateway: 0 resources', out)
+        self.assertIn('api-gateway-http: 0 resources', out)
+        self.assertIn('No api-gateway and api-gateway-http fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_require_nonempty_fails_when_only_http_is_empty(self):
+        _, _, err, error = self.validate_api_gateway(rest_items=[{}], extra=['--require-nonempty'])
+        self.assertIn('No api-gateway-http fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_require_nonempty_fails_when_only_rest_is_empty(self):
+        _, out, err, error = self.validate_api_gateway(http_items=[{'ProtocolType': 'HTTP'}], extra=['--require-nonempty'])
+        self.assertIn('api-gateway-http: 1 resources', out)
+        self.assertIn('No api-gateway fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_does_not_count_websocket_apis_as_http(self):
+        _, out, err, error = self.validate_api_gateway(rest_items=[{}], http_items=[{'ProtocolType': 'WEBSOCKET'}], extra=['--require-nonempty'])
+        self.assertIn('api-gateway-http: 0 resources', out)
+        self.assertIn('No api-gateway-http fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_gateway_types_default_to_rest_and_http(self):
+        params = setup.spoke_parameters(self.base())
+        self.assertEqual('true', params['EnableApiGatewayRest'])
+        self.assertEqual('true', params['EnableApiGatewayHttp'])
+
+    def test_gateway_types_select_one_type(self):
+        rest = setup.spoke_parameters(self.base('--gateway-types', 'rest'))
+        self.assertEqual(('true', 'false'), (rest['EnableApiGatewayRest'], rest['EnableApiGatewayHttp']))
+        http = setup.spoke_parameters(self.base('--gateway-types', 'http'))
+        self.assertEqual(('false', 'true'), (http['EnableApiGatewayRest'], http['EnableApiGatewayHttp']))
+
+    def test_gateway_types_rejects_unknown_empty_and_duplicate_values(self):
+        for value in ('websocket', 'rest,websocket', '', 'rest,rest'):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.base('--gateway-types', value)
+
+    def test_spoke_template_scopes_apigateway_get_to_the_selected_types(self):
+        template = json.loads((Path(__file__).parent / 'spoke-role.json').read_text())
+        statements = template['Resources']['ApiGatewayPolicy']['Properties']['PolicyDocument']['Statement']
+        read = statements[0]
+        self.assertEqual(['apigateway:GET'], read['Action'])
+        # REST selected keeps the original wildcard so existing setups are unchanged.
+        self.assertEqual(['ApiGatewayRest', '*'], read['Resource']['Fn::If'][:2])
+        # HTTP only grants the HTTP API and custom domain paths.
+        self.assertEqual(['arn:${AWS::Partition}:apigateway:*::/apis*', 'arn:${AWS::Partition}:apigateway:*::/domainnames*'],
+                         [item['Fn::Sub'] for item in read['Resource']['Fn::If'][2]])
+        # REST only keeps the wildcard but denies the HTTP API path.
+        condition, deny, absent = statements[2]['Fn::If']
+        self.assertEqual('ApiGatewayRestOnly', condition)
+        self.assertEqual(('Deny', ['apigateway:GET']), (deny['Effect'], deny['Action']))
+        self.assertEqual(['arn:${AWS::Partition}:apigateway:*::/apis*'], [item['Fn::Sub'] for item in deny['Resource']])
+        self.assertEqual({'Ref': 'AWS::NoValue'}, absent)
+        self.assertEqual('true', template['Parameters']['EnableApiGatewayRest']['Default'])
+        self.assertEqual('true', template['Parameters']['EnableApiGatewayHttp']['Default'])
+
+    def spoke_template(self, name='spoke-role.json'):
+        return (Path(__file__).parent / name).read_text()
+
+    def test_template_rejects_api_gateway_with_no_type_selected(self):
+        rule = json.loads(self.spoke_template())['Rules']['ApiGatewayTypeSelected']
+        self.assertEqual({'Fn::Equals': [{'Ref': 'EnableApiGateway'}, 'true']}, rule['RuleCondition'])
+        asserted = rule['Assertions'][0]['Assert']['Fn::Or']
+        self.assertEqual(['EnableApiGatewayRest', 'EnableApiGatewayHttp'], [item['Fn::Equals'][0]['Ref'] for item in asserted])
+
+    def test_teardown_accepts_previous_and_current_spoke_templates_but_not_unknown(self):
+        previous = self.spoke_template('known-templates/spoke-role-v1.json')
+        current = self.spoke_template()
+        self.assertNotEqual(json.loads(previous), json.loads(current))
+        changed = json.loads(current)
+        changed['Resources']['SpokeRole']['Properties']['Tags'][0]['Value'] = 'someone-else'
+        for body in (previous, current, json.loads(previous)):
+            with self.subTest(body=type(body).__name__):
+                setup.verify_template(body, 'spoke-role.json')
+        for body in ('{}', json.dumps(changed)):
+            with self.subTest(body=body[:20]), self.assertRaisesRegex(setup.AwsError, 'Template does not match'):
+                setup.verify_template(body, 'spoke-role.json')
+        # Earlier versions of the spoke template are never accepted for other kinds of stack.
+        with self.assertRaisesRegex(setup.AwsError, 'Template does not match'):
+            setup.verify_template(previous, 'hub-role.json')
+
+    def test_teardown_stackset_accepts_previous_template_and_refuses_unknown(self):
+        args = self.teardown_args()
+        class Fake:
+            def __init__(self, body): self.args = args; self.body = body
+            def check_account(self, account): pass
+            def run(self, *cmd, **kw):
+                if 'describe-stack-set' in cmd: return {'StackSet': {'StackSetId': 'test-set:id', 'PermissionModel': 'SELF_MANAGED', 'TemplateBody': self.body}}
+                if 'list-stack-set-operations' in cmd: return {'Summaries': []}
+                if 'list-stack-instances' in cmd: return {'Summaries': [{'Account': '222222222222', 'Region': 'us-east-1'}]}
+                raise AssertionError('Unexpected mutation: ' + str(cmd))
+        for name in ('known-templates/spoke-role-v1.json', 'spoke-role.json'):
+            args.name = 'test-set'
+            with self.subTest(name), contextlib.redirect_stdout(io.StringIO()) as out:
+                setup.teardown_stackset(Fake(self.spoke_template(name)))
+            self.assertIn('Preview only', out.getvalue())
+        args.name = 'test-set'
+        with self.assertRaisesRegex(setup.AwsError, 'Template does not match'):
+            setup.teardown_stackset(Fake('{"Resources": {}}'))
+
+    def test_teardown_stack_accepts_previous_spoke_template_and_refuses_unknown(self):
+        args = self.stack_args()
+        args.kind = 'spoke'
+        class Fake:
+            def __init__(self, body): self.args = args; self.body = body
+            def check_account(self, account): pass
+            def run(self, *cmd, **kw):
+                if 'describe-stacks' in cmd: return {'Stacks': [{'StackId': 'immutable-id', 'StackStatus': 'CREATE_COMPLETE'}]}
+                if 'get-template' in cmd: return {'TemplateBody': json.loads(self.body)}
+                raise AssertionError('Unexpected deletion')
+        for name in ('known-templates/spoke-role-v1.json', 'spoke-role.json'):
+            with self.subTest(name), contextlib.redirect_stdout(io.StringIO()) as out:
+                setup.teardown_stack(Fake(self.spoke_template(name)))
+            self.assertIn('Preview only', out.getvalue())
+        with self.assertRaisesRegex(setup.AwsError, 'Template does not match'):
+            setup.teardown_stack(Fake('{"Resources": {}}'))
+
+    def test_existing_gateway_types_read_from_deployed_parameters(self):
+        def params(rest, http): return [{'ParameterKey': 'EnableApiGatewayRest', 'ParameterValue': rest},
+                                       {'ParameterKey': 'EnableApiGatewayHttp', 'ParameterValue': http}]
+        self.assertEqual(['rest'], setup.existing_gateway_types(params('true', 'false')))
+        self.assertEqual(['http'], setup.existing_gateway_types(params('false', 'true')))
+        # A stack from the template that predates --gateway-types granted both types.
+        self.assertEqual(['rest', 'http'], setup.existing_gateway_types([{'ParameterKey': 'ExternalId', 'ParameterValue': 'x'}]))
+        self.assertIsNone(setup.existing_gateway_types(None))
+
+    def test_stackset_update_keeps_deployed_gateway_types_when_option_omitted(self):
+        for deployed, passed, expected in ((('true', 'false'), [], ('true', 'false')),
+                                           (('false', 'true'), [], ('false', 'true')),
+                                           (('true', 'false'), ['--gateway-types', 'http'], ('false', 'true')),
+                                           (('true', 'false'), ['--gateway-types', 'rest,http'], ('true', 'true'))):
+            args = self.base(*passed)
+            class Fake:
+                def __init__(self): self.args = args; self.calls = []
+                def check_account(self, account): pass
+                def run(self, *cmd, **kw):
+                    self.calls.append(cmd)
+                    if 'describe-stack-set' in cmd:
+                        return {'StackSet': {'PermissionModel': 'SELF_MANAGED', 'Parameters': [
+                            {'ParameterKey': 'EnableApiGatewayRest', 'ParameterValue': deployed[0]},
+                            {'ParameterKey': 'EnableApiGatewayHttp', 'ParameterValue': deployed[1]}]}}
+                    if 'list-stack-instances' in cmd:
+                        return {'Summaries': [{'Account': a, 'Region': 'us-east-1', 'Status': 'CURRENT'} for a in ('111111111111', '222222222222')]}
+                    if 'update-stack-set' in cmd: return {'OperationId': 'op'}
+                    if 'describe-stack-set-operation' in cmd: return {'StackSetOperation': {'Status': 'SUCCEEDED'}}
+                    if 'list-stack-set-operation-results' in cmd: return {'Summaries': []}
+                    raise AssertionError('Unexpected call: ' + str(cmd))
+            fake = Fake()
+            with self.subTest(deployed=deployed, passed=passed), contextlib.redirect_stdout(io.StringIO()): setup.stackset(fake)
+            update = next(cmd for cmd in fake.calls if 'update-stack-set' in cmd)
+            sent = {p['ParameterKey']: p['ParameterValue'] for p in json.loads(update[update.index('--parameters') + 1])}
+            self.assertEqual(expected, (sent['EnableApiGatewayRest'], sent['EnableApiGatewayHttp']))
+
+    def test_new_stackset_without_option_defaults_to_both_types(self):
+        args = self.base()
+        class Fake:
+            def __init__(self): self.args = args; self.calls = []
+            def check_account(self, account): pass
+            def run(self, *cmd, **kw):
+                self.calls.append(cmd)
+                if 'describe-stack-set' in cmd: return None
+                if 'create-stack-instances' in cmd: return {'OperationId': 'op'}
+                if 'describe-stack-set-operation' in cmd: return {'StackSetOperation': {'Status': 'SUCCEEDED'}}
+                if 'list-stack-set-operation-results' in cmd: return {'Summaries': []}
+                if 'list-stack-instances' in cmd:
+                    return {'Summaries': [{'Account': a, 'Region': 'us-east-1', 'Status': 'CURRENT'} for a in ('111111111111', '222222222222')]}
+                return {}
+        fake = Fake()
+        with contextlib.redirect_stdout(io.StringIO()): setup.stackset(fake)
+        create = next(cmd for cmd in fake.calls if 'create-stack-set' in cmd)
+        sent = {p['ParameterKey']: p['ParameterValue'] for p in json.loads(create[create.index('--parameters') + 1])}
+        self.assertEqual(('true', 'true'), (sent['EnableApiGatewayRest'], sent['EnableApiGatewayHttp']))
+
+    def run_spoke(self, existing, *extra):
+        calls = []
+        def run(self, *cmd, **kw):
+            calls.append(cmd)
+            if 'describe-stacks' in cmd:
+                if existing is None and not any('deploy' in c for c in calls): raise setup.AwsError('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id s does not exist')
+                return {'Stacks': [{'Parameters': existing, 'Outputs': []}]}
+            return {}
+        argv = ['spoke', '--region', 'us-east-1', '--hub-account', '111111111111', '--account', '222222222222',
+                '--external-id', 'test-id', '--scanners', 'api-gateway', *extra]
+        with patch.object(setup.Aws, 'run', run), patch.object(setup.Aws, 'check_account', lambda *a: None), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, setup.main(argv))
+        deploy = next(cmd for cmd in calls if 'deploy' in cmd)
+        overrides = dict(item.split('=', 1) for item in deploy[deploy.index('--parameter-overrides') + 1:] if '=' in item and not item.startswith('--'))
+        return overrides['EnableApiGatewayRest'], overrides['EnableApiGatewayHttp']
+
+    def test_spoke_update_keeps_deployed_gateway_types_when_option_omitted(self):
+        rest_only = [{'ParameterKey': 'EnableApiGatewayRest', 'ParameterValue': 'true'},
+                     {'ParameterKey': 'EnableApiGatewayHttp', 'ParameterValue': 'false'}]
+        legacy = [{'ParameterKey': 'ExternalId', 'ParameterValue': 'test-id'}]
+        self.assertEqual(('true', 'false'), self.run_spoke(rest_only))
+        self.assertEqual(('true', 'true'), self.run_spoke(rest_only, '--gateway-types', 'rest,http'))
+        self.assertEqual(('true', 'true'), self.run_spoke(legacy))
+        self.assertEqual(('true', 'true'), self.run_spoke(None))
+        self.assertEqual(('false', 'true'), self.run_spoke(None, '--gateway-types', 'http'))
+
+    def test_validate_rest_only_skips_http_and_ignores_missing_http_apis(self):
+        calls, out, err, error = self.validate_api_gateway(rest_items=[{}], extra=['--gateway-types', 'rest', '--require-nonempty'])
+        self.assertIsNone(error)
+        self.assertNotIn(('apigatewayv2', 'get-apis'), calls)
+        self.assertIn('api-gateway: 1 resources', out)
+        self.assertNotIn('api-gateway-http', out)
+
+    def test_validate_http_only_skips_rest_and_ignores_missing_rest_apis(self):
+        calls, out, err, error = self.validate_api_gateway(http_items=[{'ProtocolType': 'HTTP'}], extra=['--gateway-types', 'http', '--require-nonempty'])
+        self.assertIsNone(error)
+        self.assertNotIn(('apigateway', 'get-rest-apis'), calls)
+        self.assertIn('api-gateway-http: 1 resources', out)
+        self.assertNotIn('api-gateway: ', out)
+
+    def test_validate_rest_only_require_nonempty_still_fails_without_rest_apis(self):
+        _, _, err, error = self.validate_api_gateway(http_items=[{'ProtocolType': 'HTTP'}], extra=['--gateway-types', 'rest', '--require-nonempty'])
+        self.assertIn('No api-gateway fixtures discovered', err)
+        self.assertIsNotNone(error)
+
+    def test_validate_http_only_require_nonempty_still_fails_without_http_apis(self):
+        _, _, err, error = self.validate_api_gateway(rest_items=[{}], extra=['--gateway-types', 'http', '--require-nonempty'])
+        self.assertIn('No api-gateway-http fixtures discovered', err)
+        self.assertIsNotNone(error)
+
     def test_auto_stackset_targets_root_without_account_filter(self):
         args = self.auto_stackset_args()
         targets = setup.target_arguments(args, [])
